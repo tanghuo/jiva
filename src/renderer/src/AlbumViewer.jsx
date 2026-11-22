@@ -22,7 +22,7 @@ function fileSize(bytes) {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
 }
 
-export default function AlbumViewer({ items, index, onIndexChange, album, onClose }) {
+export default function AlbumViewer({ items, index, onIndexChange, album, onClose, onDetail, onAddReference, onContentContextMenu, readOnly = false, referenceRecord }) {
   const dialogRef = useRef(null);
   const stripRef = useRef(null);
   const zoomRef = useRef(null);
@@ -194,13 +194,16 @@ export default function AlbumViewer({ items, index, onIndexChange, album, onClos
       <header className="wiki-album-viewer-bar">
         <div className="wiki-album-viewer-heading"><span>图集</span><strong title={title}>{title}</strong><span className="wiki-album-page-count" aria-live="polite">{index + 1} / {items.length}</span></div>
         <div className="wiki-album-viewer-tools">
+          {onDetail && <button type="button" onClick={() => onDetail(current.id)}>查看内容详情</button>}
+          {!readOnly && onAddReference && <button type="button" onClick={() => onAddReference(current)}>加入参考</button>}
+          <a href={apiUrl(`/api/elements/${current.id}/download`)} download aria-label="下载原图" title="下载原图"><Download size={18} /></a>
           <button ref={stripButtonRef} type="button" onClick={toggleStrip} aria-label="缩略图" aria-expanded={stripOpen} aria-controls="album-filmstrip" title="缩略图（T）"><Grid2X2 size={18} /></button>
           <button ref={detailsButtonRef} type="button" onClick={toggleDetails} aria-label="图片详情" aria-expanded={detailsOpen} aria-controls="album-image-details" title="图片详情（I）"><Info size={18} /></button>
           <span className="wiki-album-tool-divider" />
-          <button type="button" onClick={onClose} aria-label="关闭浏览" title="返回网格（Esc）" autoFocus><X size={20} /></button>
+          <button type="button" data-gesture-back onClick={onClose} aria-label="关闭浏览" title="返回网格（Esc）" autoFocus><X size={20} /></button>
         </div>
       </header>
-      <div ref={stageRef} className={`wiki-album-viewer-stage${zoom > 1 ? " is-pannable" : ""}`}
+      <div ref={stageRef} onContextMenu={event => { if (event.target.closest(".yarl__slide_current img")) onContentContextMenu?.(event, current); }} className={`wiki-album-viewer-stage${zoom > 1 ? " is-pannable" : ""}`}
         onPointerDownCapture={(event) => {
           if (event.pointerType === "touch" || event.button !== 0 || zoomRef.current?.zoom <= 1 || !event.target.closest(".yarl__slide_current img")) return;
           event.stopPropagation();
@@ -263,8 +266,8 @@ export default function AlbumViewer({ items, index, onIndexChange, album, onClos
       </div>
       {stripOpen && <div className="wiki-album-filmstrip-dock" id="album-filmstrip">
         <div ref={stripRef} className="wiki-album-filmstrip" aria-label="图片缩略图" onDragStart={(event) => event.preventDefault()}>
-          {items.map((item, itemIndex) => <button type="button" key={item.id} aria-label={`查看第 ${itemIndex + 1} 张`} aria-current={itemIndex === index ? "true" : undefined}
-            onClick={() => onIndexChange(itemIndex)}><Thumbnail item={item} /><span>{itemIndex + 1}</span></button>)}
+          {items.map((item, itemIndex) => <button type="button" key={item.referenceKey || item.id} aria-label={`查看第 ${itemIndex + 1} 张`} aria-current={itemIndex === index ? "true" : undefined}
+            onContextMenu={event => onContentContextMenu?.(event, item)} onClick={() => onIndexChange(itemIndex)}><Thumbnail item={item} /><span>{itemIndex + 1}</span></button>)}
         </div>
       </div>}
     </div>
@@ -278,6 +281,7 @@ export default function AlbumViewer({ items, index, onIndexChange, album, onClos
       <h3>所属图集</h3><p>{title}</p>
       {album.tags?.length > 0 && <><h3>图集标签</h3><div className="wiki-album-detail-tags">{album.tags.map((tag) => <span key={tag}>{tag}</span>)}</div></>}
       {meta.sourceUrl && <><h3>来源</h3><a href={meta.sourceUrl} target="_blank" rel="noreferrer" className="wiki-album-detail-source">{meta.sourceUrl}<ArrowUpRight size={15} /></a></>}
+      {referenceRecord && <><h3>参考来源</h3><p>{referenceRecord.groupLabel} · {referenceRecord.viewLabel} · {referenceRecord.variantLabel}</p></>}
       <a className="wiki-album-download" href={apiUrl(`/api/elements/${current.id}/download`)} download><Download size={16} />下载原图</a>
       <div className="wiki-album-detail-shortcuts"><span>← → 切换图片</span><span>图片上滚轮缩放 · 放大后拖拽</span><span>空白处滚轮切图 · 点击返回</span><span>T 缩略图 · I 详情 · Esc 返回</span></div>
     </aside>}

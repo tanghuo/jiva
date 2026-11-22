@@ -1,11 +1,12 @@
 import { relationDirection, storedDirection } from "./relationDirection.js";
-import { elementError, maxElementTags, relationName } from "../../shared/domain/elements.js";
+import { elementError, maxElementTags, relationName, validateElementSort } from "../../shared/domain/elements.js";
 import { createCanvasRepository } from "./canvasRepository.js";
 import { createVocabularyRepository } from "./vocabularyRepository.js";
 import { createVideoMarkerRepository } from "./videoMarkerRepository.js";
 import { relationRole } from "../../shared/domain/relationRoles.js";
 import { similarStacks } from "./similarStacks.js";
 import { createSpaceRepository } from "./spaceRepository.js";
+import { maxAlbumItems } from '../../shared/domain/albums.js';
 
 const kinds = { text: 1, image: 2, session: 3, video: 5, album: 6 };
 const kindNames = { 1: "text", 2: "image", 3: "session", 5: "video", 6: "album" };
@@ -21,6 +22,7 @@ function present(row) {
     ...(row.local_only ? { localOnly: true } : {}), ...(row.record_data ? { record: JSON.parse(row.record_data) } : {}),
     createdAt: row.created_at, updatedAt: row.updated_at, deletedAt: row.deleted_at,
     tags: JSON.parse(row.tags), aiTags: JSON.parse(row.ai_tags),
+    ...(row.learning_data ? { capabilities: { learning: { ...JSON.parse(row.learning_data), revision: row.learning_revision } } } : {}),
     ...(row.video_reference_count ? { videoReferenceCount: row.video_reference_count } : {}),
     ...(row.kind === 2 ? { image: { url: `/api/elements/${row.id}/image`, mimeType: row.mime_type, byteSize: row.byte_size, originalName: row.original_name, width: row.image_width || null, height: row.image_height || null } } : {}),
     ...(row.kind === 5 ? { video: { url: `/api/elements/${row.id}/video`, mimeType: row.mime_type, byteSize: row.byte_size, originalName: row.original_name } } : {}),
@@ -29,6 +31,7 @@ function present(row) {
       sourceUrl: row.album_source_url || "",
       itemCount: row.album_item_count || 0,
       sortMode: row.album_sort_mode || "manual",
+      ...(row.album_display_type !== undefined ? { displayType: row.album_display_type === 1 ? 'reference' : row.album_display_type === 0 ? 'grid' : 'unknown' } : {}),
       createdFromPath: row.album_created_from_path || "",
       coverImageId: row.album_cover_image_id || null,
       ...(row.album_cover_image_id ? { cover: { url: `/api/elements/${row.album_cover_image_id}/thumbnail`, imageId: row.album_cover_image_id } } : {}),
@@ -47,6 +50,9 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
   const hasDimensions = db.prepare("PRAGMA table_info(element_images)").all().some((column) => column.name === "width");
   const hasSpaces = db.prepare("PRAGMA table_info(elements)").all().some((column) => column.name === "space_id");
   const hasAlbums = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_items'").get());
+  const hasReferences = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_reference_meta'").get());
+  const hasCapabilities = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='element_capabilities'").get());
+  const hasUsage = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='element_usage_events'").get());
   const spaces = hasSpaces ? createSpaceRepository(db) : null;
   function resolveSpaceId(spaceId) {
     if (!spaces) return null;
@@ -74,7 +80,9 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
     return stackCache ||= similarStacks(db, { publicOnly });
   }
   const selectElement = `SELECT e.*, ${hasDimensions ? "i.width AS image_width,i.height AS image_height," : ""} ${hasVideos ? "coalesce(i.mime_type,v.mime_type) AS mime_type, coalesce(i.byte_size,v.byte_size) AS byte_size, coalesce(i.original_name,v.original_name) AS original_name" : "i.mime_type, i.byte_size, i.original_name"}, rec.data AS record_data,
+    ${hasCapabilities ? '(SELECT data FROM element_capabilities WHERE element_id=e.id AND kind=1) AS learning_data, (SELECT revision FROM element_capabilities WHERE element_id=e.id AND kind=1) AS learning_revision,' : ''}
     ${hasMarkers ? `(SELECT count(*) FROM video_marker_links ml JOIN video_markers m ON m.id=ml.marker_id JOIN elements owner ON owner.id=m.video_id WHERE ml.target_id=e.id AND owner.deleted_at IS NULL${publicOnly ? " AND owner.local_only=0" : ""}) AS video_reference_count,` : ""}
+    ${hasReferences ? 'am.display_type AS album_display_type,' : ''}
     ${hasAlbums ? `am.title AS album_title, am.source_url AS album_source_url, am.sort_mode AS album_sort_mode, am.created_from_path AS album_created_from_path,
       coalesce(
         CASE WHEN am.cover_image_id IS NOT NULL AND EXISTS(SELECT 1 FROM elements ce WHERE ce.id=am.cover_image_id AND ce.deleted_at IS NULL) THEN am.cover_image_id END,
@@ -105,8 +113,21 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
     return present(db.prepare(`${selectElement} WHERE e.id = ? AND e.deleted_at IS NULL${visibility}`).get(id));
   }
 
+  function saveLearning(id, snapshot, data, status) {
+    if (publicOnly || !hasCapabilities) throw elementError('学习能力仅限本机设置', 403);
+    return transaction(() => {
+      const current = get(id), learning = current.capabilities?.learning;
+      if (!learning || (learning.status || 'ready') !== status || current.body !== snapshot.body || current.spaceId !== snapshot.spaceId
+          || current.updatedAt !== snapshot.updatedAt || learning.revision !== snapshot.capabilities.learning.revision) throw elementError('内容或学习对话已变化，请刷新后继续', 409);
+      const changed = db.prepare('UPDATE element_capabilities SET data=?,revision=revision+1 WHERE element_id=? AND kind=1 AND revision=?').run(JSON.stringify(data), id, learning.revision);
+      if (changed.changes !== 1) throw elementError('学习对话已变化，请刷新后继续', 409);
+      db.prepare('UPDATE elements SET updated_at=? WHERE id=?').run(new Date().toISOString(), id);
+      return get(id);
+    });
+  }
+
   function presentList(rows) {
-    if (publicOnly || !rows.length) return rows.map(present);
+    if (publicOnly || !hasUsage || !rows.length) return rows.map(present);
     const copies = new Map(db.prepare(`SELECT element_id,count(*) AS copies FROM element_usage_events
       WHERE element_id IN(SELECT value FROM json_each(?)) AND action=1 GROUP BY element_id`)
       .all(JSON.stringify(rows.map((row) => row.id))).map((row) => [row.element_id, row.copies]));
@@ -256,6 +277,48 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
 
   return {
     get, vocabulary, findRelation, relateWithChange,
+    enableLearning(id, snapshot, learning) {
+      if (publicOnly || !hasCapabilities) throw elementError('学习能力仅限本机设置', 403);
+      return transaction(() => {
+        const current = get(id);
+        if (current.capabilities?.learning) return current;
+        if (current.kind !== 'text' || current.body !== snapshot.body || current.updatedAt !== snapshot.updatedAt || current.spaceId !== snapshot.spaceId) throw elementError('内容已变化，请重新判断学习意愿', 409);
+        const result = db.prepare('INSERT INTO element_capabilities(element_id,kind,data) VALUES(?,1,?)').run(id, JSON.stringify(learning));
+        if (result.changes !== 1) throw elementError('学习能力已变化，请刷新重试', 409);
+        db.prepare('UPDATE elements SET updated_at=? WHERE id=?').run(new Date().toISOString(), id);
+        return get(id);
+      });
+    },
+    restartLearning(id, input) {
+      if (publicOnly || !hasCapabilities) throw elementError('学习能力仅限本机设置', 403);
+      if (!input || Object.keys(input).some(key => key !== 'revision') || !Number.isSafeInteger(input.revision) || input.revision < 1) throw elementError('无效的学习重置请求');
+      return transaction(() => {
+        const current = get(id);
+        if (!current.capabilities?.learning) return current;
+        const changed = db.prepare('DELETE FROM element_capabilities WHERE element_id=? AND kind=1 AND revision=?').run(id, input.revision);
+        if (changed.changes !== 1) throw elementError('学习内容已变化，请刷新后重新确认', 409);
+        db.prepare('UPDATE elements SET updated_at=? WHERE id=?').run(new Date().toISOString(), id);
+        return get(id);
+      });
+    },
+    updateLearningStep(id, { revision, index, done }) {
+      if (publicOnly || !hasCapabilities) throw elementError('学习能力仅限本机设置', 403);
+      if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(index) || index < 0 || typeof done !== 'boolean') throw elementError('无效的学习路径修改');
+      return transaction(() => {
+        const current = get(id), learning = current.capabilities?.learning;
+        if (!learning || learning.status === 'clarifying' || learning.revision !== revision || !learning.steps[index]) throw elementError('学习进度已变化或仍待澄清，请刷新重试', 409);
+        const { revision: _revision, ...data } = learning;
+        data.steps[index].done = done;
+        const changed = db.prepare('UPDATE element_capabilities SET data=?,revision=revision+1 WHERE element_id=? AND kind=1 AND revision=?').run(JSON.stringify(data), id, revision);
+        if (changed.changes !== 1) throw elementError('学习进度已变化，请刷新重试', 409);
+        db.prepare('UPDATE elements SET updated_at=? WHERE id=?').run(new Date().toISOString(), id);
+        return get(id);
+      });
+    },
+    clarifyLearning(id, snapshot, data) {
+      return saveLearning(id, snapshot, data, 'clarifying');
+    },
+    studyLearning: (id, snapshot, data) => saveLearning(id, snapshot, data, 'ready'),
     recordUsage(id, action) {
       if (!["copy", "reference"].includes(action)) throw elementError("无效的使用指标");
       const result = db.prepare(`INSERT INTO element_usage_events(element_id,action,occurred_at)
@@ -281,6 +344,29 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         LEFT JOIN element_images i ON i.element_id=e.id WHERE ${where}
         GROUP BY e.id HAVING "${order}">0 ORDER BY "${order}" DESC,lastUsedAt DESC,e.id DESC LIMIT 50`).all(from, to);
       return { summary, elements: rows.map((row) => ({ ...row, kind: kindNames[row.kind] })) };
+    },
+    frequentMaterials(spaceId, since, pinnedIds = []) {
+      if (publicOnly) throw elementError("使用统计仅限本机查看", 403);
+      const ranked = db.prepare(`WITH activity AS (
+        SELECT u.element_id, count(*) FILTER (WHERE u.occurred_at >= ?) AS uses,
+          max(u.occurred_at) AS last_used, max(u.id) AS last_event
+        FROM element_usage_events u JOIN elements e ON e.id=u.element_id
+        WHERE e.space_id=? AND e.kind IN (1,2) AND e.deleted_at IS NULL
+        GROUP BY u.element_id
+      ), ranked AS (
+        SELECT element_id, uses,
+          row_number() OVER (ORDER BY last_used DESC, last_event DESC) AS recency,
+          row_number() OVER (ORDER BY uses DESC, last_used DESC, last_event DESC) AS frequency
+        FROM activity
+      )
+      SELECT element_id FROM ranked WHERE recency<=12 OR (uses>0 AND frequency<=4)
+      ORDER BY CASE WHEN recency<=3 THEN recency WHEN uses>0 AND frequency<=4 THEN 3+frequency ELSE 7+recency END`)
+        .all(since, spaceId);
+      const ids = [...new Set([...pinnedIds, ...ranked.map(row => row.element_id)])];
+      if (!ids.length) return [];
+      return db.prepare(`${selectElement} JOIN json_each(?) ordered ON ordered.value=e.id
+        WHERE e.space_id=? AND e.deleted_at IS NULL AND e.kind IN (1,2)
+        ORDER BY ordered.key`).all(JSON.stringify(ids), spaceId).map(present);
     },
     markers: createVideoMarkerRepository(db, { getElement: get, vocabulary, publicOnly }),
     addTag(id, name) { return transaction(() => { get(id); return addTag(id, name); }); },
@@ -350,9 +436,10 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
       });
     },
     list({ q = "", kind = "", scope = "library", material, sort = "updated", tag = "", tags = tag ? [tag] : [], tagMatch = "any", page = 1, pageSize = 36, semanticIds = [], includeDescription = false, supportedKinds = [], stackSimilar = false, stackOf = null, throughPage = page, spaceId } = {}) {
-      if (sort === "usage" && publicOnly) throw elementError("使用统计仅限本机查看", 403);
-      if (!["updated", "usage"].includes(sort) || (sort === "usage" && kind !== "text")) throw elementError("无效的排序条件");
+      validateElementSort(sort, kind);
+      if (sort !== "updated" && publicOnly) throw elementError("使用统计仅限本机查看", 403);
       const clauses = [scope === "trash" ? "e.deleted_at IS NOT NULL" : "e.deleted_at IS NULL"];
+      if (sort === "recentUsage") clauses.push("EXISTS (SELECT 1 FROM element_usage_events u WHERE u.element_id=e.id)");
       if (material !== undefined) clauses.push(material ? "e.is_material=1" : "e.is_material=0");
       if (scope === "library" && !kind) clauses.push(hasAlbums ? "e.kind IN(1,2,5,6)" : "e.kind IN(1,2,5)");
       if (hasAlbums && scope === "library") clauses.push("e.id NOT IN (SELECT image_id FROM album_items)");
@@ -413,11 +500,13 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
       }
       const where = clauses.join(" AND ");
       // Both recorded actions count as one use; sort the entire match set before pagination.
-      const order = sort === "usage"
-        ? `(SELECT count(*) FROM element_usage_events u WHERE u.element_id=e.id) DESC, e.updated_at DESC, e.id DESC`
-        : `${q ? `CASE WHEN ${literal} THEN 0 ELSE 1 END,` : ""}
+      const usageOrder = {
+        usage: "(SELECT count(*) FROM element_usage_events u WHERE u.element_id=e.id) DESC, e.updated_at DESC, e.id DESC",
+        recentUsage: "(SELECT max(u.occurred_at) FROM element_usage_events u WHERE u.element_id=e.id) DESC, e.id DESC",
+      };
+      const order = usageOrder[sort] || `${q ? `CASE WHEN ${literal} THEN 0 ELSE 1 END,` : ""}
         coalesce((SELECT CAST(key AS INTEGER) FROM json_each(?) WHERE value=e.id), 2147483647), e.updated_at DESC, e.id DESC`;
-      const orderValues = sort === "usage" ? [] : [...literalValues, JSON.stringify(q ? semanticIds : [])];
+      const orderValues = sort === "updated" ? [...literalValues, JSON.stringify(q ? semanticIds : [])] : [];
       if (stacks?.size && !stackOf) {
         // Fetch only IDs/timestamps for the matching set; hydrate one page of covers.
         const cacheKey = JSON.stringify([where, values, order, orderValues]);
@@ -524,10 +613,12 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
             JOIN element_images i ON i.element_id=ai.image_id
             WHERE ai.album_id=? AND i.content_hash=?`).get(albumId, file.contentHash);
           if (dup) {
+            if (db.prepare('SELECT deleted_at FROM elements WHERE id=?').get(dup.id)?.deleted_at) throw elementError('相同图集成员已在回收站，请先恢复', 409);
             db.prepare("DELETE FROM element_images WHERE element_id=?").run(id);
             db.prepare("DELETE FROM elements WHERE id=?").run(id);
             return { element: { ...get(albumId), importStatus: "album-dup", memberId: dup.id }, keepFile: false };
           }
+          if (db.prepare('SELECT count(*) AS n FROM album_items WHERE album_id=?').get(albumId).n >= maxAlbumItems) throw elementError(`单图集最多 ${maxAlbumItems} 张图片`, 409);
           db.prepare("INSERT INTO album_items(album_id,image_id,position) VALUES(?,?,?)").run(albumId, id, pos);
           db.prepare("UPDATE elements SET updated_at=? WHERE id=?").run(new Date().toISOString(), albumId);
           const meta = db.prepare("SELECT cover_image_id FROM album_meta WHERE element_id=?").get(albumId);
@@ -641,20 +732,23 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         if (hasAlbums) {
           const kind = db.prepare("SELECT kind FROM elements WHERE id=?").get(id)?.kind;
           if (kind === 6) {
-            const members = db.prepare(`SELECT e.id, i.storage_key FROM album_items ai
+            const members = db.prepare(`SELECT e.id, e.deleted_at, i.storage_key FROM album_items ai
               JOIN elements e ON e.id=ai.image_id LEFT JOIN element_images i ON i.element_id=e.id
               WHERE ai.album_id=?`).all(id);
+            if (members.some(member => !member.deleted_at)) throw elementError('图集含已恢复成员，请先恢复图集或将成员移入回收站', 409);
+            // Remove membership and cover references before deleting their images.
+            // Reference mappings cascade with membership; a failed purge rolls this back.
+            db.prepare("DELETE FROM album_items WHERE album_id=?").run(id);
+            db.prepare("DELETE FROM album_meta WHERE element_id=?").run(id);
             for (const member of members) {
               db.prepare("DELETE FROM element_relations WHERE source_id=? OR target_id=?").run(member.id, member.id);
               db.prepare("DELETE FROM tag_relations WHERE source_id=?").run(member.id);
               db.prepare("DELETE FROM canvas_positions WHERE element_id=?").run(member.id);
               db.prepare("DELETE FROM element_tags WHERE element_id=?").run(member.id);
               db.prepare("DELETE FROM element_images WHERE element_id=?").run(member.id);
-              db.prepare("DELETE FROM elements WHERE id=? AND deleted_at IS NOT NULL").run(member.id);
+              if (db.prepare("DELETE FROM elements WHERE id=? AND deleted_at IS NOT NULL").run(member.id).changes !== 1) throw elementError('图集成员已变化，请刷新后重试', 409);
               if (member.storage_key) memberKeys.push(member.storage_key);
             }
-            db.prepare("DELETE FROM album_items WHERE album_id=?").run(id);
-            db.prepare("DELETE FROM album_meta WHERE element_id=?").run(id);
           } else {
             db.prepare("DELETE FROM album_items WHERE image_id=?").run(id);
             db.prepare("UPDATE album_meta SET cover_image_id=NULL WHERE cover_image_id=?").run(id);
@@ -798,7 +892,11 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         JOIN album_items ai ON ai.image_id=e.id
         WHERE ai.album_id=? AND e.deleted_at IS NULL${visibility}
         ORDER BY ai.position, ai.image_id`).all(id);
-      return { album, items: presentList(rows) };
+      const reference = hasReferences && db.prepare('SELECT metadata FROM album_reference_meta WHERE album_id=?').get(id);
+      const records = reference ? db.prepare(`SELECT r.data,r.image_id FROM album_reference_records r
+        JOIN elements e ON e.id=r.image_id WHERE r.album_id=? AND e.deleted_at IS NULL AND e.space_id=?${visibility}
+        ORDER BY r.position`).all(id, album.spaceId).map(row => ({ ...JSON.parse(row.data), imageId: row.image_id })) : [];
+      return { album, items: presentList(rows), ...(reference ? { reference: { ...JSON.parse(reference.metadata), records } } : {}) };
     },
     updateAlbum(id, patch) {
       if (!hasAlbums) throw elementError("当前库不支持图集", 500);
@@ -806,6 +904,14 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         const album = get(id);
         if (album.kind !== "album") throw elementError("此内容不是图集", 404);
         const now = new Date().toISOString();
+        if (patch.displayType !== undefined) {
+          if (!hasReferences || !['grid', 'reference'].includes(patch.displayType)) throw elementError('无效的图集展示方式');
+          if (patch.displayType === 'reference') {
+            const meta = db.prepare('SELECT metadata FROM album_reference_meta WHERE album_id=?').get(id);
+            if (!meta || JSON.parse(meta.metadata).version !== 1) throw elementError('当前图集没有可用的参考元数据');
+          }
+          db.prepare('UPDATE album_meta SET display_type=? WHERE element_id=?').run(patch.displayType === 'reference' ? 1 : 0, id);
+        }
         if (patch.title !== undefined || patch.sourceUrl !== undefined || patch.sortMode !== undefined) {
           db.prepare(`UPDATE album_meta SET
             title=coalesce(?, title),

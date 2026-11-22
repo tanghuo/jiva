@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { migrateWiki } from "../../src/server/data/wikiMigrations.js";
+import { migrateWiki, wikiMigrations } from "../../src/server/data/wikiMigrations.js";
 import { migrateVideos } from "../../src/server/data/videoMigration.js";
 import { createElementRepository } from "../../src/server/data/elementRepository.js";
 import { createOrganizationRepository } from "../../src/server/data/organizationRepository.js";
@@ -193,8 +193,10 @@ test("video trash, restore and purge enforce lifecycle and leave image purge res
 });
 
 test("repositories used by historical chat migration can read records before the video table exists", (t) => {
-  const { db } = fixture(t);
-  db.exec("DROP INDEX idx_elements_material; ALTER TABLE elements DROP COLUMN is_material; DELETE FROM wiki_schema WHERE version=39; DROP TABLE element_videos; DELETE FROM wiki_schema WHERE version=30");
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys=ON');
+  for (const step of wikiMigrations) if (Math.max(...step.versions) <= 29) step.run(db);
   const wiki = createElementRepository(db);
   const session = wiki.createRecord("session", "历史会话", { sessionId: 1 });
   assert.equal(wiki.get(session.id).kind, "session");

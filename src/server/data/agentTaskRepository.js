@@ -4,7 +4,7 @@ import { agentError, taskStates, approvalStates } from '../../shared/domain/agen
 
 const parse = value => JSON.parse(value || '{}');
 const conflict = message => agentError('STATE_CONFLICT', message, 409);
-export function createAgentTaskRepository(db) {
+export function createAgentTaskRepository(db, onImageTurnState) {
   function atomic(fn) { if (db.isTransaction) return fn(); db.exec('BEGIN IMMEDIATE'); try { const result = fn(); db.exec('COMMIT'); return result; } catch (error) { db.exec('ROLLBACK'); throw error; } }
   function row(table, id) {
     if (!['agent_turns', 'agent_tasks', 'agent_task_attempts', 'agent_operations'].includes(table)) throw new Error('Invalid task table');
@@ -28,7 +28,12 @@ export function createAgentTaskRepository(db) {
     if (!a) throw agentError('ARTIFACT_DENIED', '产物不存在或未授权给此会话', 404);
     return { id: a.id, type: a.type, storageKey: a.storage_key, hash: a.hash, byteSize: a.byte_size, mimeType: a.mime_type, producer: a.producer, taskId: a.task_id, turnId: a.turn_id, metadata: parse(a.metadata) };
   };
-  function notify(id) { const t = task(id); event(t.sessionId, t.turnId, 'task.updated', t); return t; }
+  function notify(id, stateChanged = false) {
+    const t = task(id);
+    event(t.sessionId, t.turnId, 'task.updated', t);
+    if (stateChanged && t.executor.imageConversation) onImageTurnState(t);
+    return t;
+  }
   return {
     task, operation, artifact,
     workflowChain(runId) { const row = db.prepare('SELECT chain FROM agent_workflow_runs WHERE run_id=?').get(runId); return row ? parse(row.chain) : null; },
@@ -59,6 +64,18 @@ export function createAgentTaskRepository(db) {
         return artifact(id, sessionId);
       });
     },
+    publishTurnImage(sessionId, turnId, a) {
+      return atomic(() => {
+        const turn = row('agent_turns', turnId);
+        if (turn.session_id !== sessionId) throw agentError('OWNER_MISMATCH', '图片不属于此会话', 403);
+        const result = db.prepare('INSERT INTO agent_artifacts(type,storage_key,hash,byte_size,mime_type,producer,turn_id,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(a.type, a.storageKey, a.hash, a.byteSize, a.mimeType, 'codex-imagegen', turnId, JSON.stringify(a.metadata), Date.now());
+        const id = Number(result.lastInsertRowid);
+        db.prepare('INSERT INTO agent_artifact_refs VALUES(?,?,NULL)').run(id, sessionId);
+        const saved = artifact(id, sessionId);
+        event(sessionId, turnId, 'artifact.created', saved);
+        return saved;
+      });
+    },
     expire() {
       const expired = db.prepare('SELECT public_id FROM agent_operations WHERE state=0 AND expires_at<=? LIMIT 100').all(Date.now());
       for (const item of expired) atomic(() => {
@@ -69,6 +86,12 @@ export function createAgentTaskRepository(db) {
     taskOperation(id) { const t = task(id), op = row('agent_operations', t.operationId); return operation(op.public_id); },
     list: sessionId => db.prepare('SELECT id FROM agent_tasks WHERE owner_session_id=? ORDER BY id DESC LIMIT 100').all(sessionId).map(t => task(t.id)),
     operations: sessionId => db.prepare('SELECT public_id FROM agent_operations WHERE owner_session_id=? ORDER BY id DESC LIMIT 100').all(sessionId).map(r => operation(r.public_id)),
+    submitConfirmed(value) {
+      return atomic(() => {
+        const op = this.submit(value);
+        return this.decide(op.id, { decision: 'allow', hash: op.hash, requestKey: op.id });
+      });
+    },
     submit({ operationId = randomUUID(), sessionId, turnId, kind, input, executor }) {
       return atomic(() => {
         const t = row('agent_turns', turnId), inputHash = agentHash({ kind, input, executor });
@@ -123,7 +146,7 @@ export function createAgentTaskRepository(db) {
       return atomic(() => {
         const t = task(id); if (t.attemptId !== attemptId || t.state !== 'queued' || t.cancelRequested) throw conflict('任务已取消或代际已变化');
         db.prepare('UPDATE agent_task_attempts SET dispatch=1,state=2 WHERE id=?').run(attemptId);
-        db.prepare('UPDATE agent_tasks SET state=2,revision=revision+1 WHERE id=?').run(id); return notify(id);
+        db.prepare('UPDATE agent_tasks SET state=2,revision=revision+1 WHERE id=?').run(id); return notify(id, true);
       });
     },
     progress(id, attemptId, data) {
@@ -147,7 +170,7 @@ export function createAgentTaskRepository(db) {
         }
         const resultData = { ...t.data, ...data, ...(refs.length && { artifactIds: refs }), ...(t.cancelRequested && state === 'succeeded' && { completedAfterCancel: true }) };
         db.prepare('UPDATE agent_tasks SET state=?,data=?,revision=revision+1 WHERE id=?').run(taskStates.indexOf(state), JSON.stringify(resultData), id);
-        db.prepare('UPDATE agent_task_attempts SET state=?,data=? WHERE id=?').run(taskStates.indexOf(state), JSON.stringify(resultData), attemptId); return notify(id);
+        db.prepare('UPDATE agent_task_attempts SET state=?,data=? WHERE id=?').run(taskStates.indexOf(state), JSON.stringify(resultData), attemptId); return notify(id, true);
       });
     },
     cancel(id, revision) {
@@ -155,7 +178,7 @@ export function createAgentTaskRepository(db) {
         const t = task(id); if (t.cancelRequested || ['succeeded', 'failed', 'cancelled'].includes(t.state)) return t;
         if (t.revision !== revision) throw conflict('任务状态已变化，请刷新');
         const dispatch = t.attemptId && row('agent_task_attempts', t.attemptId).dispatch;
-        db.prepare('UPDATE agent_tasks SET cancel_requested=1,state=?,revision=revision+1 WHERE id=?').run(dispatch ? 6 : 5, id); return notify(id);
+        db.prepare('UPDATE agent_tasks SET cancel_requested=1,state=?,revision=revision+1 WHERE id=?').run(dispatch ? 6 : 5, id); return notify(id, true);
       });
     },
     expireTurn(turnId) { return atomic(() => {
@@ -169,8 +192,9 @@ export function createAgentTaskRepository(db) {
         db.prepare('UPDATE agent_operations SET state=3 WHERE state=0').run();
         const candidates = db.prepare('SELECT t.id,a.dispatch FROM agent_tasks t LEFT JOIN agent_task_attempts a ON a.id=t.attempt_id WHERE t.state IN(0,1,2)').all();
         for (const t of candidates) {
-          db.prepare('UPDATE agent_tasks SET state=?,attempt_id=CASE WHEN ? THEN attempt_id ELSE NULL END,revision=revision+1 WHERE id=?').run(t.dispatch ? 6 : 0, t.dispatch ? 1 : 0, t.id);
-          notify(t.id);
+          const state = t.dispatch ? 'unknown' : task(t.id).executor.imageConversation ? 'cancelled' : 'queued';
+          db.prepare('UPDATE agent_tasks SET state=?,attempt_id=CASE WHEN ? THEN attempt_id ELSE NULL END,revision=revision+1 WHERE id=?').run(taskStates.indexOf(state), t.dispatch ? 1 : 0, t.id);
+          notify(t.id, true);
         }
       });
     },

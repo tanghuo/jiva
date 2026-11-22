@@ -54,6 +54,219 @@ async function openAgent(page) {
   await page.getByRole('main', { name: 'Agent 工作台', exact: true }).waitFor();
 }
 
+test("right-button left swipe returns through details, categories and workspaces", options, async t => {
+  const { page, app, create } = await setup(t);
+  const note = await create("鼠标手势测试");
+  const heading = name => page.getByRole("heading", { name, exact: true });
+  async function drag(x, y, dx, dy = 0) {
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    await page.mouse.up({ button: "right" });
+  }
+  await page.goto(app.url + "#workbench");
+  await page.getByRole("button", { name: "图片", exact: true }).click();
+  await heading("图片").waitFor();
+  await page.locator(".wiki-sidebar").getByRole("button", { name: "文字", exact: true }).click();
+  await page.getByRole("button", { name: "打开内容：" + note.body }).click();
+  const title = heading(note.body);
+  await title.waitFor();
+  const box = await title.boundingBox();
+  const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+  // Jitter still gets the normal detail menu. A deliberate swipe consumes it.
+  await drag(x, y, -4);
+  await page.getByRole("menu", { name: "详情页菜单" }).waitFor();
+  await page.keyboard.press("Escape");
+  await drag(x, y, -90);
+  await heading("文字").waitFor();
+  assert.equal(await page.getByRole("menu").count(), 0);
+  await page.getByRole("button", { name: "打开内容：" + note.body }).click({ button: "right" });
+  await page.getByRole("menu", { name: "内容菜单" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".wiki-page-header").getByRole("button", { name: "添加内容" }).click();
+  const composer = page.getByRole("dialog", { name: "添加内容", exact: true });
+  const modal = await composer.boundingBox();
+  await drag(modal.x + modal.width / 2, modal.y + 20, -100);
+  assert.ok(await composer.isVisible());
+  await page.keyboard.press("Escape");
+  await composer.waitFor({ state: "hidden" });
+  await drag(900, 550, -75, 100);
+  assert.ok(await heading("文字").isVisible());
+  await drag(900, 550, -100);
+  await heading("图片").waitFor();
+  await drag(900, 550, -100);
+  await page.getByRole("main", { name: "Agent 工作台" }).waitFor();
+  const url = page.url();
+  await drag(900, 550, -100);
+  assert.equal(page.url(), url);
+});
+
+test("switching spaces closes the old detail and preserves the current category", options, async (t) => {
+  const { page, app, create } = await setup(t);
+  const element = await create('只属于默认空间的文字');
+  const response = await fetch(new URL('api/spaces', app.url), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '空空间' }),
+  });
+  assert.equal(response.status, 201);
+  await page.goto(app.url + '#wiki');
+  await page.locator('.wiki-sidebar').getByRole('button', { name: '文字', exact: true }).click();
+  await page.locator(`[data-element-id="${element.id}"] .wiki-card-open`).click();
+  await page.locator('.wiki-text-document').getByText(element.body, { exact: true }).waitFor();
+  await page.locator('.space-switcher-trigger').click();
+  await page.getByRole('menuitemradio', { name: '空空间', exact: true }).click();
+  await page.getByRole('region', { name: '内容详情' }).waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '文字', exact: true }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('.wiki-library-list[aria-busy="true"]'));
+  assert.equal(await page.locator(`[data-element-id="${element.id}"]`).count(), 0);
+  await page.locator('.space-switcher-trigger').click();
+  await page.getByRole('menuitemradio', { name: '默认', exact: true }).click();
+  await page.locator(`[data-element-id="${element.id}"] .wiki-card-open`).waitFor();
+  assert.equal(await page.getByRole('region', { name: '内容详情' }).count(), 0);
+});
+
+test("keyboard users can browse, dismiss and switch spaces without losing focus", options, async (t) => {
+  const { page, app } = await setup(t);
+  const response = await fetch(new URL("api/spaces", app.url), {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "键盘空间" }),
+  });
+  assert.equal(response.status, 201);
+  await page.goto(`${app.url}#wiki`);
+  const trigger = page.locator(".space-switcher-trigger");
+  const menu = page.getByRole("menu", { name: "切换空间" });
+  const focusedIn = (locator) => locator.evaluate((node) => node === document.activeElement);
+  await trigger.press("Enter");
+  assert.ok(await focusedIn(menu.getByRole("menuitemradio", { name: "默认" })));
+  await page.keyboard.press("End");
+  assert.ok(await focusedIn(menu.getByRole("menuitem", { name: "新建空间" })));
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await focusedIn(trigger));
+  await trigger.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await focusedIn(menu.getByRole("menuitemradio", { name: "键盘空间" })));
+  await page.keyboard.press("Enter");
+  const current = page.getByRole("button", { name: "键盘空间", exact: true });
+  await current.waitFor();
+  assert.ok(await focusedIn(current));
+  await current.press("ArrowUp");
+  await menu.waitFor();
+  assert.ok(await focusedIn(menu.getByRole("menuitem", { name: "新建空间" })));
+  await page.keyboard.press("Tab");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await focusedIn(page.getByRole("link", { name: "Agent 工作台", exact: true })));
+});
+
+test("choosing images from another workspace does not inherit the previous category scroll", options, async (t) => {
+  const { page, app, create } = await setup(t);
+  const element = await create("滚动位置回归");
+  const images = Array.from({ length: 12 }, (_, index) => ({
+    ...element, id: 1000 + index, kind: "image", image: { width: 400, height: 300, originalName: `${index}.png` },
+  }));
+  const all = Array.from({ length: 36 }, (_, index) => ({ ...element, id: 2000 + index }));
+  await page.route("**/api/elements?*", route => {
+    const entries = new URL(route.request().url()).searchParams.get("kind") === "image" ? images : all;
+    return route.fulfill({ json: { elements: entries, possible: [], pagination: { page: 1, pageSize: 36, total: entries.length, pageCount: 1 } } });
+  });
+  await page.route(/\/api\/elements\/1\d{3}\/thumbnail/, route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"/>',
+  }));
+  await page.goto(`${app.url}#wiki`);
+  const choose = name => page.locator(".wiki-sidebar").getByRole("button", { name, exact: true }).click();
+  await choose("图片");
+  await page.locator('[data-element-id="1000"]').waitFor();
+  await choose("全部内容");
+  await page.locator('[data-element-id="2000"]').waitFor();
+  await page.evaluate(() => window.scrollTo(0, 1800));
+  await page.waitForFunction(() => window.scrollY > 500);
+  await openAgent(page);
+  await choose("图片");
+  await page.getByRole("heading", { name: "图片", exact: true }).waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  // A previously visited image category still restores its own reading position.
+  await page.evaluate(() => window.scrollTo(0, 200));
+  await page.waitForFunction(() => window.scrollY === 200);
+  await choose("全部内容");
+  await page.locator('[data-element-id="2000"]').waitFor();
+  await page.evaluate(() => window.scrollTo(0, 1800));
+  await page.waitForFunction(() => window.scrollY > 500);
+  await openAgent(page);
+  await choose("图片");
+  await page.getByRole("heading", { name: "图片", exact: true }).waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.scrollY), 200);
+});
+
+async function openImageLibrary(t, pages) {
+  const { page, app, create } = await setup(t);
+  const note = await create("图片参考资料");
+  const pageSize = 36;
+  const images = Array.from({ length: pages * pageSize }, (_, i) => ({
+    id: 1000 + i, kind: "image", tags: [], image: { width: 400, height: 300, originalName: `photo-${i}.png` },
+  }));
+  await page.route("**/api/elements?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("kind") !== "image") return route.continue();
+    const rows = params.has("material") ? images.slice(0, 12) : images;
+    const start = Number(params.get("page"));
+    const end = Math.min(Number(params.get("throughPage") || start), Math.ceil(rows.length / pageSize));
+    return route.fulfill({ json: {
+      elements: rows.slice((start - 1) * pageSize, end * pageSize), possible: [],
+      pagination: { page: end, pageSize, total: rows.length, pageCount: Math.ceil(rows.length / pageSize) },
+    } });
+  });
+  await page.route("**/thumbnail?*", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"/>',
+  }));
+  await page.goto(app.url + "#wiki");
+  const choose = name => page.locator(".wiki-sidebar").getByRole("button", { name, exact: true }).click();
+  return { page, choose, images, note };
+}
+
+for (const pages of [4, 9]) {
+  test(`returning to images restores the reading position after loading ${pages} pages`, options, async (t) => {
+    const { page, choose, images, note } = await openImageLibrary(t, pages);
+    await choose("图片");
+    for (let loaded = 1; loaded < pages; loaded++) {
+      await page.waitForFunction(n => document.querySelectorAll(".wiki-grid-window").length >= n, loaded);
+      await page.locator(".wiki-load-more").scrollIntoViewIfNeeded();
+    }
+    await page.getByText(`已显示全部 ${images.length} 条内容`, { exact: true }).waitFor();
+    const id = images.at(-18).id;
+    const photo = page.locator(`[data-element-id="${id}"]`);
+    await photo.evaluate(node => node.scrollIntoView({ block: "center" }));
+    const before = await photo.boundingBox();
+    await choose("文字");
+    await page.getByRole("heading", { name: "文字", exact: true }).waitFor();
+    if (pages === 9) {
+      await page.locator(`[data-element-id="${note.id}"]`).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "放进资料篮", exact: true }).click();
+      await page.getByRole("complementary", { name: "资料篮", exact: true }).getByText(note.body).waitFor();
+    }
+    await choose("图片");
+    await page.getByText(`已显示全部 ${images.length} 条内容`, { exact: true }).waitFor();
+    await page.waitForFunction(({ id, top }) => {
+      const card = document.querySelector(`[data-element-id="${id}"]`);
+      return card && Math.abs(card.getBoundingClientRect().top - top) < 2;
+    }, { id, top: before.y });
+  });
+}
+
+test("returning to images after changing the shared filter starts the shorter list at the top", options, async t => {
+  const { page, choose } = await openImageLibrary(t, 1);
+  await choose("图片");
+  await page.getByText("已显示全部 36 条内容", { exact: true }).waitFor();
+  await page.evaluate(() => window.scrollTo(0, 1800));
+  await page.waitForFunction(() => window.scrollY === 1800);
+  await choose("文字");
+  await page.getByRole("button", { name: "视图", exact: true }).click();
+  await page.getByRole("checkbox", { name: "仅看资料", exact: true }).check();
+  await choose("图片");
+  await page.getByText("已显示全部 12 条内容", { exact: true }).waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+});
+
 test("closing unsaved content asks before discarding and preserves failed batch drafts", options, async (t) => {
   const { page, app } = await setup(t);
   await page.goto(`${app.url}#wiki`);
@@ -66,7 +279,7 @@ test("closing unsaved content asks before discarding and preserves failed batch 
   assert.equal(await composer.getByRole("textbox", { name: "文字", exact: true }).inputValue(), "不能误丢的长篇草稿");
   await composer.getByRole("button", { name: "添加文字", exact: true }).click();
   await composer.getByRole("textbox", { name: "文字", exact: true }).nth(1).fill("模拟保存失败的草稿");
-  await page.route("**/api/elements", async (route) => {
+  await page.route(/\/api\/elements(?:\?|$)/, async (route) => {
     if (route.request().method() === "POST" && route.request().postDataJSON().body === "模拟保存失败的草稿") {
       return route.fulfill({ status: 503, json: { error: "保存暂不可用" } });
     }
@@ -155,11 +368,11 @@ test("returning to a long detail preserves scroll while its data refreshes", opt
   await page.waitForFunction(() => document.querySelector(".wiki-agent-entry")?.getAttribute("aria-disabled") === "false");
   await page.getByRole("link", { name: "Agent 工作台", exact: true }).click();
   await page.getByRole("main", { name: "Agent 工作台", exact: true }).waitFor();
-  await page.route(`**/api/elements/${element.id}`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${element.id}(?:\\?|$)`), async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     await route.continue();
   });
-  const refreshed = page.waitForResponse((response) => response.url() === `${app.url}api/elements/${element.id}`);
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/elements/${element.id}`);
   await page.getByRole("button", { name: "全部内容", exact: true }).click();
   await refreshed;
   await page.locator(".wiki-text-document pre").waitFor();

@@ -37,7 +37,7 @@ test("keyboard shortcuts: Ctrl+K / and Esc drive search, detail navigation and t
   assert.equal(await search.inputValue(), "", "Esc clears the query");
   // Open a detail, move with arrows, return with Esc.
   await page.locator(".wiki-card").filter({ hasText: "第三条笔记" }).first().click();
-  await page.getByRole("button", { name: "返回", exact: true }).waitFor();
+  await page.getByRole("button", { name: "下一条", exact: true }).waitFor();
   await page.locator("body").press("ArrowRight");
   await page.locator(".wiki-detail").filter({ hasText: "第二条笔记" }).first().waitFor();
   await page.locator("body").press("Escape");

@@ -312,7 +312,7 @@ export default function WikiCanvas({ readOnly, revision, addedIds, externalBusy 
     if (relations.length) setRenaming(relations);
   }
   return <section className="wiki-canvas" aria-label="关系画布">
-    {/* The same floating tool layer as the library: search on top, actions top-right, views and filters in the bottom capsule. */}
+    {/* Keep the canvas controls over the stage so they do not change its size. */}
     <FloatingLayer className="canvas-float" headerClassName="canvas-heading" filtersClassName="canvas-float-capsule" filtersLabel="画布视图与筛选"
       title={<h1 className="page-title">关系画布</h1>}
       search={<label className="wiki-search"><Search size={17} /><input aria-label="搜索画布内容" placeholder="搜索文字或文件名…" value={q} disabled={blocked} onChange={(event) => setQ(event.target.value)} /></label>}
@@ -324,7 +324,7 @@ export default function WikiCanvas({ readOnly, revision, addedIds, externalBusy 
         <button aria-pressed={view === "flat"} disabled={blocked || loading} onClick={() => { if (view !== "flat") changeArrangement("flat"); }}><LayoutGrid size={15} />平铺视图</button>
         <button aria-pressed={view === "tags"} disabled={blocked || loading} onClick={() => { if (view !== "tags") changeView("tags"); }}><Folders size={15} />标签视图</button>
       </div>
-      {view === "tags" && <nav className="canvas-breadcrumb" aria-label="标签路径"><button disabled={blocked || loading || isOverview} onClick={() => changeTag("")}>{!isOverview && <ArrowLeft size={14} />}标签总览</button>{!isOverview && <><ChevronRight size={14} /><strong title={filters.tag}>{filters.tag}</strong></>}</nav>}
+      {view === "tags" && <nav className="canvas-breadcrumb" aria-label="标签路径"><button data-gesture-back={!isOverview || undefined} disabled={blocked || loading || isOverview} onClick={() => changeTag("")}>{!isOverview && <ArrowLeft size={14} />}标签总览</button>{!isOverview && <><ChevronRight size={14} /><strong title={filters.tag}>{filters.tag}</strong></>}</nav>}
     </div>
     <div className="canvas-toolbar">
       <Select className="wiki-canvas-tag" aria-label="筛选画布标签" value={tag} disabled={blocked || loading} onChange={changeTag} options={[{ value: "", label: view === "tags" ? "标签总览" : "全部标签" }, ...Array.from(new Set([...(tags.data?.tags || []), ...(tag ? [tag] : [])])).map((name) => ({ value: name, label: name }))]} />

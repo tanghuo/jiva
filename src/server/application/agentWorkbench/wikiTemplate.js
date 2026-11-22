@@ -7,6 +7,7 @@ export function createWikiTemplate({ repo, wiki, tasks, tools, workspace, create
   return async function create(input = {}) {
     const key = requestKey(input.requestKey);
     const text = input.text ?? '', sourceIds = input.sourceIds ?? [];
+    if (input.learningId != null || input.learningMode !== undefined) throw agentError('LEARNING_INLINE_ONLY', '请在原文字卡片内学习，不再创建通用学习会话', 409);
     if (typeof text !== 'string' || text.length > 120000 || !Array.isArray(sourceIds) || sourceIds.length > 12 || sourceIds.some(id => !Number.isSafeInteger(id) || id < 1)) throw agentError('INVALID_DRAFT', '草稿内容或引用无效');
     const hash = createHash('sha256').update(JSON.stringify({ text, sourceIds })).digest('hex');
     const previous = repo.findTemplate(key, hash);

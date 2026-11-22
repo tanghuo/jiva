@@ -9,12 +9,25 @@ export function createMagnetImportRepository(db) {
   }
   function save(run) {
     const { id, state, stage, revision, connectionId, spaceId, createdAt, updatedAt, ...data } = run;
-    const changed = db.prepare('UPDATE magnet_imports SET data=?,state=?,stage=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?').run(JSON.stringify(data), importStates.indexOf(state), importStages.indexOf(stage), Date.now(), id, revision).changes;
+    const stateIndex = importStates.indexOf(state);
+    const changed = db.prepare(`UPDATE magnet_imports
+      SET data=json_set(?, '$.stateRevision', CASE WHEN state!=? THEN revision+1 ELSE coalesce(json_extract(data,'$.stateRevision'),0) END),
+          state=?,stage=?,revision=revision+1,updated_at=?
+      WHERE id=? AND revision=?`).run(JSON.stringify(data), stateIndex, stateIndex, importStages.indexOf(stage), Date.now(), id, revision).changes;
     if (changed !== 1) throw importError('任务已改变，请刷新后重试', 409);
     return get(id);
   }
   const repo = {
     get, save,
+    event(id, { executionId = null, type, stage, ...data }) {
+      db.prepare('INSERT INTO magnet_import_events(run_id,execution_id,at,type,stage,data) VALUES(?,?,?,?,?,?)')
+        .run(Number(id), executionId, Date.now(), type, stage, JSON.stringify(data));
+    },
+    events(id, limit = 200) {
+      return db.prepare('SELECT * FROM (SELECT * FROM magnet_import_events WHERE run_id=? ORDER BY id DESC LIMIT ?) ORDER BY id')
+        .all(Number(id), limit).map(r => ({ id: r.id, executionId: r.execution_id, at: r.at, type: r.type, stage: r.stage, ...JSON.parse(r.data) }));
+    },
+    eventCount: id => db.prepare('SELECT count(*) AS n FROM magnet_import_events WHERE run_id=?').get(Number(id)).n,
     list: () => db.prepare('SELECT id FROM magnet_imports ORDER BY id DESC LIMIT 300').all().map(r => get(r.id)),
     runnable: () => db.prepare('SELECT id FROM magnet_imports WHERE state IN(0,1) ORDER BY id').all().map(r => get(r.id)),
     connections: () => db.prepare('SELECT id,account_id AS accountId,name,enabled FROM import_connections').all(),

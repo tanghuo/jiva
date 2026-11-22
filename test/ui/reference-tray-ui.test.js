@@ -2,7 +2,7 @@ import { stubWorkbenchModels } from '../helpers/workbenchModels.js';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { chromium } from "../helpers/authenticatedServer.js";
@@ -14,12 +14,12 @@ import { chooseOption, selectedValue, openDetailMenu } from "../ui-select.js";
 const browserPath = resolveBrowserPath();
 const options = { timeout: 60000, skip: !browserPath && "Browser required" };
 
-async function setup(t) {
+async function setup(t, serverOptions = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "wiki-reference-ui-"));
   let app, context, page;
   const errors = [];
   async function launch() {
-    app = await createServer({ port: 0, dataDir: path.join(dir, "data") });
+    app = await createServer({ ...serverOptions, port: 0, dataDir: path.join(dir, "data") });
     context = await chromium.launchPersistentContext(path.join(dir, "profile"), {
       executablePath: browserPath, headless: true, viewport: { width: 1360, height: 950 },
     });
@@ -59,7 +59,7 @@ test("usage records successful copies and new tray additions, with a quiet stati
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { if (window.failCopy) throw new Error("denied"); } } });
   });
   await page.goto(`${fixture.app.url}#wiki`);
-  const recorded = () => page.waitForResponse((r) => r.url().endsWith(`/elements/${note.id}/usage`) && r.status() === 200);
+  const recorded = () => page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/elements/${note.id}/usage`) && r.status() === 200);
   await Promise.all([recorded(), addCard(page, note.id)]);
   await addCard(page, note.id);
   await page.reload();
@@ -114,7 +114,7 @@ test("text usage sort ranks combined usage, persists selection, and refreshes af
   for (let i = 0; i < 3; i++) {
     await page.locator(`.wiki-card[data-element-id="${newer.id}"]`).click({ button: "right" });
     await Promise.all([
-      page.waitForResponse((response) => response.url().endsWith(`/elements/${newer.id}/usage`) && response.ok()),
+      page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/elements/${newer.id}/usage`) && response.ok()),
       page.getByRole("menuitem", { name: "复制", exact: true }).click(),
     ]);
   }
@@ -122,6 +122,79 @@ test("text usage sort ranks combined usage, persists selection, and refreshes af
   await page.getByLabel("搜索内容", { exact: true }).fill("常用");
   await page.locator(`.wiki-card[data-element-id="${newer.id}"]`).waitFor({ state: "hidden" });
   assert.equal(await firstId(), String(frequent.id));
+});
+
+test("single image shortcut opens a focused draft and sends only its original on first submit", options, async t => {
+  const original = await sharp({ create: { width: 650, height: 420, channels: 3, background: "#486577" } }).png().toBuffer();
+  const sent = [];
+  const fixture = await setup(t, { workbenchImageExecutor: { async generate(input) {
+    sent.push(await Promise.all(input.referencePaths.map(file => readFile(file))));
+    return { bytes: original };
+  } } });
+  const { page } = fixture;
+  let sessionCreations = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/agent/sessions/image") sessionCreations++;
+  });
+  const note = await fixture.api("elements", "POST", { body: "资料篮里已有的文字" });
+  const response = await fetch(new URL("api/images", fixture.app.url), { method: "POST", headers: { "x-file-name": "original.png" }, body: original });
+  const image = await response.json();
+  await page.goto(fixture.app.url + "#wiki");
+  await addCard(page, note.id);
+  const imageCard = page.locator(`[data-element-id="${image.id}"]`);
+  await imageCard.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "内容菜单" });
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), ["复制图片", "用此图生图…", "放进资料篮", "标记为资料"]);
+  await page.keyboard.press("Escape");
+  await imageCard.click();
+  await page.locator(".wiki-original img").click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "用此图生图…" }).click();
+  const chip = page.getByRole("button", { name: "移除参考图", exact: true });
+  await chip.locator("img").evaluate(img => img.decode());
+  assert.equal(await chip.count(), 1);
+  assert.equal(await page.getByLabel("任务内容").evaluate(el => el === document.activeElement), true);
+  assert.equal((await fixture.api("agent/sessions")).sessions.length, 0);
+  assert.equal(sessionCreations, 0);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await savedIds(page), [note.id]);
+  await page.getByRole("group", { name: "生图引擎" }).getByRole("button", { name: "Grok Build" }).click();
+  await page.getByLabel("任务内容").fill("把背景换成晴天");
+  const originalRoute = `**/api/elements/${image.id}/image?*`;
+  await page.route(originalRoute, route => route.fulfill({ status: 503 }));
+  await page.getByRole("button", { name: "修改图片", exact: true }).click();
+  await page.getByText("参考图原图读取失败，请重试或移除参考图。").waitFor();
+  assert.equal(sessionCreations, 0);
+  await page.unroute(originalRoute);
+  await page.getByRole("button", { name: "修改图片", exact: true }).click();
+  await page.getByRole("button", { name: "查看生成图片" }).waitFor();
+  assert.equal(sessionCreations, 1);
+  assert.deepEqual(sent, [[original]]);
+});
+
+test("album preview shortcut uses the right-clicked filmstrip image", options, async t => {
+  const fixture = await setup(t), { page } = fixture;
+  const album = await fixture.api("albums", "POST", { title: "图集右键" });
+  for (const background of ["#375", "#824"]) {
+    const body = await sharp({ create: { width: 80, height: 80, channels: 3, background } }).png().toBuffer();
+    const response = await fetch(new URL("api/images", fixture.app.url), { method: "POST",
+      headers: { "x-file-name": "tile.png", "x-album-id": String(album.id) }, body });
+    assert.equal(response.status, 201);
+  }
+  await page.goto(fixture.app.url + "#wiki");
+  await page.locator(`article[data-element-id="${album.id}"] .wiki-card-open`).click();
+  await page.getByRole("button", { name: "开始浏览", exact: true }).click();
+  const viewer = page.getByRole("dialog", { name: "图集浏览" });
+  const target = viewer.getByRole("button", { name: "查看第 2 张" });
+  const targetPath = new URL(await target.locator("img").getAttribute("src"), fixture.app.url).pathname.replace(/\/thumbnail$/, "/image");
+  assert.notEqual(targetPath, new URL(await viewer.locator(".yarl__slide_current img").getAttribute("src"), fixture.app.url).pathname);
+  await target.click({ button: "right" });
+  await viewer.getByRole("menuitem", { name: "用此图生图…" }).click();
+  const chip = page.getByRole("button", { name: "移除参考图" });
+  await chip.locator("img").evaluate(img => img.decode());
+  assert.equal(new URL(await chip.locator("img").getAttribute("src"), fixture.app.url).pathname, targetPath);
+  await chip.click();
+  assert.equal(await chip.count(), 0);
+  assert.equal((await fixture.api("agent/sessions")).sessions.length, 0);
 });
 
 test("detail image menu adds references and the tray survives browser and server restarts on a new port", options, async (t) => {
@@ -137,7 +210,7 @@ test("detail image menu adds references and the tray survives browser and server
   const original = page.locator(".wiki-original img");
   await original.evaluate((node) => node.decode());
   await original.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "复制", exact: true }).waitFor();
+  await page.getByRole("menuitem", { name: "复制图片", exact: true }).waitFor();
   await page.getByRole("menuitem", { name: "放进资料篮", exact: true }).click();
   let tray = trayFor(page);
   assert.equal(await tray.locator("li").count(), 2);
@@ -186,12 +259,12 @@ test("reference recovery retains temporary failures and respects concurrent addi
   let release, fail = true;
   const gate = new Promise((resolve) => { release = resolve; });
   t.after(() => release());
-  await page.route(`**/api/elements/${notes[0].id}`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${notes[0].id}(?:\\?|$)`), async (route) => {
     if (!fail) return route.continue();
     await gate;
     return route.fulfill({ status: 503, json: { error: "暂时不可用" } });
   });
-  await page.route(`**/api/elements/${notes[1].id}`, async (route) => { await gate; return route.continue(); });
+  await page.route(new RegExp(`/api/elements/${notes[1].id}(?:\\?|$)`), async (route) => { await gate; return route.continue(); });
   await page.reload();
   const tray = trayFor(page);
   await tray.getByRole("button", { name: `移除资料 ${notes[1].id}`, exact: true }).click();
@@ -240,7 +313,7 @@ test("entering the workbench revalidates complete references and a transient fai
   await fixture.api(`elements/${note.id}`, "PATCH", { body: "进入时读取最新参考" });
   await fixture.api(`elements/${deleted.id}`, "DELETE");
   let fail = true, requests = 0;
-  await page.route(`**/api/elements/${note.id}`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${note.id}(?:\\?|$)`), async (route) => {
     requests++;
     return fail ? route.fulfill({ status: 503, json: { error: "暂时不可用" } }) : route.continue();
   });

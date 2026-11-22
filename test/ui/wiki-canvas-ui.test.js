@@ -178,7 +178,7 @@ test("Canvas connects by dragging, edits full text, persists layout, retries sav
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
   await page.mouse.down();
   await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 16 });
-  const connected = page.waitForResponse((response) => response.url().endsWith("/api/relations") && response.request().method() === "POST");
+  const connected = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/api/relations") && response.request().method() === "POST");
   await page.mouse.up();
   await page.getByRole("button", { name: "保存关联", exact: true }).click();
   assert.equal((await connected).status(), 200);
@@ -201,7 +201,7 @@ test("Canvas connects by dragging, edits full text, persists layout, retries sav
   await page.waitForTimeout(300);
 
   let fail = true;
-  await page.route("**/api/canvas/layout", (route) => {
+  await page.route(new RegExp("/api/canvas/layout(?:\\?|$)"), (route) => {
     if (fail) { fail = false; return route.fulfill({ status: 500, json: { error: "模拟保存失败" } }); }
     return route.continue();
   });
@@ -280,7 +280,7 @@ test("Canvas relationship groups expand, focus real relations and leave saved la
   const position = { x: 840, y: 260 };
   await request("api/canvas/layout", "PUT", { positions: [{ id: first.id, ...position }] });
   let writes = 0;
-  page.on("request", (entry) => { if (entry.url().endsWith("/api/canvas/layout") && entry.method() === "PUT") writes++; });
+  page.on("request", (entry) => { if (new URL(entry.url()).pathname.endsWith("/api/canvas/layout") && entry.method() === "PUT") writes++; });
   await openCanvas();
   await page.getByRole("button", { name: "展开图片组：6 张图片", exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll(".react-flow__edge").length === 3);
@@ -437,7 +437,7 @@ test("Canvas keeps newly created relation text after a failed connection and ret
   await page.getByRole("button", { name: "选择内容：关联起点", exact: true }).click();
   await page.getByRole("button", { name: "添加关联", exact: true }).click();
   let attempts = 0;
-  await page.route("**/api/relations", (route) => ++attempts === 1 ? route.fulfill({ status: 500, json: { error: "关联暂时失败" } }) : route.continue());
+  await page.route(new RegExp("/api/relations(?:\\?|$)"), (route) => ++attempts === 1 ? route.fulfill({ status: 500, json: { error: "关联暂时失败" } }) : route.continue());
   const picker = page.getByRole("dialog", { name: "添加关联", exact: true });
   await picker.getByRole("button", { name: "新建文字", exact: true }).click();
   await picker.getByLabel("文字", { exact: true }).fill("新关联文字");
@@ -502,7 +502,7 @@ test("Canvas tag folders share edits, regroup untagged content, preserve flat la
   const position = { x: 840, y: 260 };
   await request("api/canvas/layout", "PUT", { positions: [{ id: shared.id, ...position }] });
   let layoutWrites = 0;
-  page.on("request", (request) => { if (request.url().endsWith("/api/canvas/layout") && request.method() === "PUT") layoutWrites++; });
+  page.on("request", (request) => { if (new URL(request.url()).pathname.endsWith("/api/canvas/layout") && request.method() === "PUT") layoutWrites++; });
   await openCanvas();
   let failOverview = true;
   await page.route("**/api/canvas?*", (route) => {

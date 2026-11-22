@@ -15,6 +15,128 @@ import { defaultImportLimits, magnetSource, importLimits } from '../../src/share
 import { handleMagnetImportRoute } from '../../src/server/http/magnetImportRoutes.js';
 
 const magnet = `magnet:?xt=urn:btih:${'a'.repeat(40)}`;
+test('explicit remote rejection clears uncertain intent and remains manually resubmittable', async t => {
+  const h = await setup(t); let submits = 0;
+  h.adapter.call = async (_account, action) => {
+    if (action === 'tasks') return [];
+    submits++; throw Object.assign(new Error('115 拒绝提交，错误码 10035'), { code: 'SUBMISSION_REJECTED', statusCode: 409 });
+  };
+  const run = h.create();
+  await until(() => h.service.detail(run.id).events.some(e => e.type === 'execution_finished'));
+  assert.equal(h.repo.get(run.id).submitIntent, false);
+  assert.equal(h.repo.get(run.id).state, 'attention');
+  h.service.resubmit(run.id, { confirmedAbsent: true }); h.service.start();
+  await until(() => h.service.detail(run.id).events.filter(e => e.type === 'execution_finished').length === 2);
+  assert.equal(submits, 2);
+  assert.equal(h.repo.get(run.id).errorCode, 'SUBMISSION_REJECTED');
+});
+test('explicit resubmission checks a fresh list, reuses a match, and submits only when absent', async t => {
+  for (const found of [false, true]) {
+    const h = await setup(t); h.remote = false;
+    const run = h.create();
+    await until(() => h.service.detail(run.id).events.some(e => e.type === 'execution_finished'));
+    assert.throws(() => h.service.resubmit(run.id, {}), /确认/);
+    let submissions = 0, queries = 0;
+    h.adapter.call = async (_account, action, _fields, options) => {
+      if (action === 'tasks') {
+        if (++queries === 1) assert.equal(options.fresh, true);
+        return found || submissions ? [{ info_hash: 'a'.repeat(40), status: 1 }] : [];
+      }
+      assert.equal(action, 'submit'); submissions++; return ['a'.repeat(40)];
+    };
+    h.service.resubmit(run.id, { confirmedAbsent: true });
+    assert.throws(() => h.service.resubmit(run.id, { confirmedAbsent: true }), /当前任务/);
+    await until(() => h.repo.get(run.id).stage === 'wait');
+    assert.equal(submissions, found ? 0 : 1);
+    assert.equal(h.repo.get(run.id).remoteHash, 'a'.repeat(40));
+    assert.ok(h.service.logs(run.id).events.some(e => e.type === 'resubmit_requested'));
+  }
+});
+
+test('lost resubmission response remains guarded against another automatic submission', async t => {
+  const h = await setup(t); h.remote = false;
+  const run = h.create();
+  await until(() => h.service.detail(run.id).events.some(e => e.type === 'execution_finished'));
+  let submissions = 0;
+  h.adapter.call = async (_account, action) => {
+    if (action === 'tasks') return [];
+    submissions++; throw new Error('Lost response again');
+  };
+  h.service.resubmit(run.id, { confirmedAbsent: true });
+  await until(() => h.service.detail(run.id).events.filter(e => e.type === 'execution_finished').length === 2);
+  h.service.retry(run.id); h.service.start();
+  await until(() => h.repo.get(run.id).errorCode === 'SUBMISSION_UNKNOWN');
+  assert.equal(submissions, 1);
+});
+test('submission diagnostics preserve failed attempts across retry and exclude raw dependency data', async t => {
+  const h = await setup(t);
+  let submitted = 0;
+  h.adapter.call = async (_account, action, _fields, options) => {
+    options.onDiagnostic?.({ source: 'bridge', credential: 'secret-cookie' });
+    if (action === 'tasks') return [];
+    submitted++;
+    throw Object.assign(new Error('真正失败原因 https://signed.example/?token=private\nCookie: secret-cookie'), { code: '115_PROCESS_FAILED', statusCode: 502, exitCode: 1, cause: new Error('底层连接失败') });
+  };
+  const run = h.create();
+  await until(() => h.service.detail(run.id).events.some(e => e.type === 'execution_finished'));
+  await h.restart();
+  h.service.retry(run.id);
+  await until(() => h.repo.get(run.id).errorCode === 'SUBMISSION_UNKNOWN');
+  const events = h.service.logs(run.id).events;
+  assert.equal(submitted, 1);
+  assert.equal(events.filter(e => e.type === 'execution_started').length, 2);
+  assert.equal(new Set(events.filter(e => e.type === 'execution_started').map(e => e.executionId)).size, 2);
+  assert.ok(events.some(e => e.type === 'remote_failed' && e.action === 'submit' && e.code === '115_PROCESS_FAILED' && e.exitCode === 1));
+  assert.ok(events.some(e => e.type === 'execution_failed' && e.code === 'SUBMISSION_UNKNOWN'));
+  assert.ok(events.some(e => e.type === 'retry_requested'));
+  assert.ok(events.some(e => e.type === 'remote_succeeded' && e.action === 'tasks' && e.count === 0 && e.matched === false));
+  assert.doesNotMatch(JSON.stringify(events), /secret-cookie|private|credential/);
+  const failure = events.find(e => e.type === 'remote_failed' && e.action === 'submit');
+  assert.match(failure.error.message, /真正失败原因/);
+  assert.match(failure.error.stack, /真正失败原因/);
+  assert.match(failure.error.cause.message, /底层连接失败/);
+  assert.equal(h.service.detail(run.id).eventCount, events.length);
+  assert.equal((await h.service.status()).tasks[0].events, undefined);
+});
+
+test('submission logs distinguish returned mismatched hashes from transport failures', async t => {
+  for (const matched of [false, true]) {
+    const h = await setup(t);
+    let submitted = false;
+    h.adapter.call = async (_account, action) => {
+      if (action === 'tasks') return submitted && matched ? [{ info_hash: 'a'.repeat(40), status: 1 }] : [];
+      if (action === 'submit') { submitted = true; return [(matched ? 'a' : 'b').repeat(40), 'https://secret.example']; }
+      throw Error('unexpected call');
+    };
+    const run = h.create();
+    await until(() => h.service.detail(run.id).events.some(e => e.type === 'execution_finished'));
+    const reply = h.service.logs(run.id).events.find(e => e.type === 'remote_succeeded' && e.action === 'submit');
+    assert.deepEqual(reply.hashes, [(matched ? 'a' : 'b').repeat(40)]);
+    assert.equal(reply.count, 2);
+    assert.equal(reply.matched, matched);
+    assert.equal(h.repo.get(run.id).remoteHash, matched ? 'a'.repeat(40) : undefined);
+    assert.doesNotMatch(JSON.stringify(h.service.logs(run.id)), /secret.example/);
+  }
+});
+
+test('event history survives database reopen and detail is bounded without deleting export history', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'magnet-events-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'library.sqlite3');
+  let db = initDb(file);
+  let repo = createMagnetImportRepository(db);
+  const c = repo.connect('123', 'Test');
+  const run = repo.create({ connectionId: c.id, spaceId: 1, source: magnetSource(magnet) });
+  for (let i = 0; i < 205; i++) repo.event(run.id, { type: 'execution_started', stage: 'submit', executionId: String(i) });
+  db.close();
+  db = initDb(file); repo = createMagnetImportRepository(db);
+  try {
+    assert.equal(repo.eventCount(run.id), 205);
+    assert.equal(repo.events(run.id).length, 200);
+    assert.equal(repo.events(run.id)[0].executionId, '5');
+    assert.equal(repo.events(run.id, -1).length, 205);
+  } finally { db.close(); }
+});
 test('remote task name is matched by hash, persisted during wait and kept when omitted later', async t => {
   const h = await setup(t);
   let name = '  My download.zip  ';
@@ -89,7 +211,7 @@ test('magnet normalizes base32 and tracker variants into one hash', () => {
 
 test('import routes deny LAN and worker principals before consulting the service; limits are bounded', async () => {
   const service = new Proxy({}, { get() { throw Error('Service must not be consulted'); } });
-  for (const endpoint of ['', '/login', '/login/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '/connections/1', '/1/preview', '/sources/1']) {
+  for (const endpoint of ['', '/login', '/login/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '/connections/1', '/1/preview', '/1/logs', '/1/resubmit', '/sources/1']) {
     for (const [access, principal] of [['lan', undefined], ['local', 'organizer-worker']]) await assert.rejects(handleMagnetImportRoute(service, { method: 'GET', localPrincipal: principal }, {}, new URL(`http://localhost/api/magnet-imports${endpoint}`), access), e => e.statusCode === 403);
   }
   assert.throws(() => importLimits({ files: 0 }));

@@ -27,7 +27,7 @@ function isLibraryFloatingSearch(element) {
 }
 
 /**
- * Applies liquid glass to the sidebar, library search capsule, and bottom filter plate.
+ * Applies liquid glass to the sidebar, library search capsule, and filter bar.
  * Settings toggle + Chromium support + prefers-reduced-transparency gate activation.
  */
 export default function LiquidGlassController({ enabled, atmosphere = "full" }) {
@@ -93,8 +93,6 @@ export default function LiquidGlassController({ enabled, atmosphere = "full" }) 
       const search = document.querySelector(".wiki-main .ui-float-search .wiki-search");
       if (isLibraryFloatingSearch(search)) attach(search, "search");
       const toolbar = document.querySelector(".wiki-main .ui-float-capsule.wiki-toolbar");
-      // The capsule is an in-flow sticky element now, so the glass goes on the capsule itself
-      // (a body-level fixed plate could not follow it while the page scrolls).
       if (toolbar) attach(toolbar, "plate");
     }
 

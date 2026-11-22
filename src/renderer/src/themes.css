@@ -20,6 +20,15 @@
   --overlay: rgb(var(--shadow-color) / 0.41);
   /* Media surfaces stay dark in every theme. */
   --media-dark: #111; --on-media: #fff; --media-scrim: rgb(0 0 0 / .55); --media-scrim-strong: rgb(0 0 0 / .78); --qr-bg: #fff;
+  --media-black: #000;
+  --media-control-ink: rgb(255 255 255 / .7);
+  --media-control-hover: rgb(0 0 0 / .12);
+  --media-control-shadow: 0 1px 3px rgb(0 0 0 / .45);
+  --media-progress-track: rgb(255 255 255 / .25);
+  --media-progress-shadow: 0 2px 8px rgb(0 0 0 / .18);
+  --media-dialog-shadow: 0 24px 64px rgb(0 0 0 / .45);
+  --media-close-shadow: 0 2px 12px rgb(0 0 0 / .35);
+  --document-bg: #fff; --document-ink: #1a1a1a; --document-hover: #f2f2f2;
   --hover: color-mix(in srgb, var(--ink) 6%, transparent); --press: color-mix(in srgb, var(--ink) 10%, transparent);
   --on-bad: #fff;
   --info: #3986d5;

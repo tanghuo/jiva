@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { maxElementTags } from "../../shared/domain/elements.js";
 
-export default function TagFilter({ tags, aliases = [], selected, onChange, match = "any", disabled }) {
+export default function TagFilter({ tags, aliases = [], selected, onChange, disabled }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const root = useRef(null);
@@ -27,7 +27,6 @@ export default function TagFilter({ tags, aliases = [], selected, onChange, matc
       {selected.length ? `已选 ${selected.length} 个标签` : "全部标签"}<ChevronDown size={16} />
     </button>
     {open && <div className="wiki-tag-filter-menu" role="group" aria-label="标签筛选选项">
-      <p>{match === "all" ? "同时包含所有所选标签" : "包含任意一个所选标签"}</p>
       <input aria-label="搜索标签" placeholder="搜索标签…" value={search} onChange={(event) => setSearch(event.target.value)} />
       <div className="wiki-tag-filter-options">{names.map((name) => <label key={name}>
         <input type="checkbox" checked={selected.includes(name)} disabled={disabled || (selected.length >= maxElementTags && !selected.includes(name))} onChange={() => onChange(selected.includes(name) ? selected.filter((tag) => tag !== name) : [...selected, name])} />

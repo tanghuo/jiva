@@ -44,6 +44,9 @@ import { createMagnetImportStore } from './assets/magnetImportStore.js';
 import { create115Adapter } from './adapters/pan115.js';
 import { createCodeProjectsService } from './application/codeProjects/service.js';
 import { importLimits as validateImportLimits } from '../shared/domain/magnetImport.js';
+import { createReferenceImportRepository } from './data/referenceImportRepository.js';
+import { createReferenceImportService } from './application/referenceImportService.js';
+import * as referenceSource from './assets/referenceSource.js';
 
 const projectRoot = path.resolve(import.meta.dirname, "../..");
 // Fetch Standard port blocking: https://fetch.spec.whatwg.org/#port-blocking
@@ -73,6 +76,7 @@ export async function createServer(options = {}) {
   const imageStore = createImageStore(path.join(dataDir, "assets"));
   const wikiRepo = createElementRepository(db);
   const wiki = createElementService(wikiRepo, imageStore, createVideoStore(path.join(dataDir, "assets", "videos")));
+  const referenceImports = createReferenceImportService({ repo: createReferenceImportRepository(db), wiki, source: referenceSource, inspect: imageStore.inspect });
   const importAdapter = options.importAdapter || create115Adapter({ dataDir });
   const magnetImports = createMagnetImportService({ repo: createMagnetImportRepository(db), wiki, adapter: importAdapter,
     store: createMagnetImportStore({ dataDir, adapter: importAdapter, inspect: imageStore.inspect, limits: importLimits }), limits: importLimits });
@@ -103,11 +107,12 @@ export async function createServer(options = {}) {
   const workbenchRepo = createAgentWorkbenchRepository(db);
   // Kept closed until the installed ACP SDK tool path passes live validation.
   const applicationToolsVerified = options.agentApplicationToolsEnabled !== false;
-  const agentTasks = createAgentTaskService({ repo: createAgentTaskRepository(db), sessions: workbenchRepo, store: createAgentArtifactStore(dataDir), wiki, workflow, executionConfig: () => organization.executionConfig(), enabled: () => applicationToolsVerified && agentWorkbench?.status().agentWorkbenchEnabled, imageExecutor: options.workbenchImageExecutor });
+  const imageConversationsEnabled = () => agentWorkbench?.status().agentWorkbenchEnabled;
+  const agentTasks = createAgentTaskService({ repo: createAgentTaskRepository(db, task => workbenchRepo.syncImageTask(task)), sessions: workbenchRepo, store: createAgentArtifactStore(dataDir), wiki, workflow, executionConfig: () => organization.executionConfig(), enabled: () => applicationToolsVerified && imageConversationsEnabled(), imageConversationsEnabled, imageExecutor: options.workbenchImageExecutor });
   const agentTools = createAgentTools({ wiki, repo: createAgentWikiRepository(db), tasks: agentTasks });
   const artifactInspection = await agentTasks.inspectStorage();
   if (artifactInspection.unreferenced.length) console.warn(`[jiva] Agent artifact inspection: ${artifactInspection.unreferenced.length} unreferenced files preserved; inspect /api/agent/storage-inspection`);
-  agentWorkbench = await createAgentWorkbenchService({ repo: workbenchRepo, dataDir, wiki, executionConfig: () => organization.executionConfig(), initiallyEnabled: options.agentWorkbenchEnabled !== false, openEngine: options.openWorkbenchEngine, tools: agentTools, tasks: agentTasks, commandStore: createAgentCommandStore(dataDir), applicationToolsVerified, codexVerified: options.agentCodexWorkbenchEnabled !== false });
+  agentWorkbench = await createAgentWorkbenchService({ repo: workbenchRepo, dataDir, wiki, analyzeLearning: options.analyzeLearning, executionConfig: () => organization.executionConfig(), initiallyEnabled: options.agentWorkbenchEnabled !== false, openEngine: options.openWorkbenchEngine, tools: agentTools, tasks: agentTasks, commandStore: createAgentCommandStore(dataDir), applicationToolsVerified, codexVerified: options.agentCodexWorkbenchEnabled !== false });
   agentTasks.schedule();
   const instance = { application: "jiva", protocolVersion: 1, instanceId: randomUUID(), dataDir };
   const aionuiExperiment = createAionuiExperiment({ root: projectRoot, dataDir });
@@ -115,6 +120,7 @@ export async function createServer(options = {}) {
   const services = {
     codeProjects: createCodeProjectsService({ defaultRoot: projectRoot }),
     magnetImports,
+    referenceImports,
     quota,
     aionuiExperiment,
     authentication,
@@ -183,6 +189,7 @@ export async function createServer(options = {}) {
     close() {
       closing ||= (async () => {
         await services.codeProjects.shutdown();
+        await referenceImports.close();
         await magnetImports.close();
         await quota.close();
         await aionuiExperiment.close().catch(error => console.error('AionUi shutdown was not confirmed:', error.message));

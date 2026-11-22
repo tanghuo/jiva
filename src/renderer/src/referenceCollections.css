@@ -1,0 +1,21 @@
+.reference-collection { display: flex; flex-direction: column; height: calc(100dvh - 130px); min-height: 420px; }
+.reference-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 12px 0 18px; }
+.reference-filters label { display: grid; gap: 5px; font-size: 12px; }
+.reference-filters input, .reference-filters select { max-width: 240px; min-height: 34px; }
+.reference-filters [role=status] { align-self: center; margin-left: auto; font-size: 13px; }
+.reference-group-scroller { overflow: auto; flex: 1; min-height: 0; overflow-anchor: none; }
+.reference-group-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px; padding: 0 8px 24px 0; }
+.reference-group-card { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; content-visibility: auto; contain-intrinsic-size: auto 420px; }
+.reference-group-preview { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; aspect-ratio: 1; overflow: hidden; }
+.reference-group-preview img { width: 100%; height: 100%; object-fit: contain; }
+.reference-group-body { padding: 12px; }
+.reference-group-body h2 { margin: 0; font-size: 15px; }
+.reference-group-body p { font-size: 12px; margin: 8px 0; }
+.reference-group-views, .reference-group-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.reference-group-views button, .reference-group-actions button, .reference-group-actions a { font-size: 12px; min-height: var(--h-sm); padding: 4px 8px; }
+.reference-group-views [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.reference-import-fields { display: grid; gap: 14px; }
+.reference-import-fields label { display: grid; gap: 6px; }
+.reference-import-problems { max-height: 220px; overflow: auto; font-size: 13px; }
+.reference-import-history { display: grid; gap: 8px; }
+@media(max-width: 600px) { .reference-group-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; } .reference-collection { height: calc(100dvh - 170px); } }

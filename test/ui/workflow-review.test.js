@@ -221,7 +221,7 @@ test('library text cannot be replaced by an empty string or an error while its p
   const created = await fetch(new URL('api/elements', app.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body: '应该保留的资料库原文' }) });
   assert.equal(created.status, 201);
   const entered = deferred(), release = deferred(); t.after(() => release.resolve());
-  await page.route('**/api/elements/1', async (route) => { entered.resolve(); await release.promise; await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '测试：文字暂时不可用' }) }); });
+  await page.route(/\/api\/elements\/1(?:\?|$)/, async (route) => { entered.resolve(); await release.promise; await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '测试：文字暂时不可用' }) }); });
   await begin(page); await entered.promise;
   const copy = page.getByRole('button', { name: '复制为可编辑文字', exact: true });
   assert.equal(await copy.isDisabled(), true, 'copy must wait for the actual text, rather than replacing the reference with a blank string');

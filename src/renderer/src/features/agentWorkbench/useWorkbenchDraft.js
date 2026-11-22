@@ -8,7 +8,11 @@ export default function useWorkbenchDraft(sessionId, onError) {
   const [, render] = useState(0);
   const notify = () => render(value => value + 1);
   function hydrate(id, saved) {
-    if (!entries.current.has(id)) { entries.current.set(id, { ...saved, edit: 0, saved: 0, queue: Promise.resolve() }); notify(); }
+    const entry = entries.current.get(id);
+    if (!entry) { entries.current.set(id, { ...saved, edit: 0, saved: 0, queue: Promise.resolve() }); notify(); }
+    else if (entry.saved === entry.edit && saved.revision > entry.revision) {
+      Object.assign(entry, saved); notify();
+    }
   }
   async function flush(id = current.current) {
     clearTimeout(timers.current.get(id));
@@ -16,8 +20,8 @@ export default function useWorkbenchDraft(sessionId, onError) {
     if (!entry) throw new Error('草稿尚未加载');
     const operation = entry.queue.catch(() => {}).then(async () => {
       if (entry.saved === entry.edit && entry.requestKey) return { ...entry };
-      const edit = entry.edit, text = entry.text, attachments = [...entry.attachments];
-      const saved = await request(`/api/agent/sessions/${id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: entry.revision, text, attachments }) });
+      const edit = entry.edit, text = entry.text, attachments = [...entry.attachments], freshImageContext = entry.freshImageContext;
+      const saved = await request(`/api/agent/sessions/${id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: entry.revision, text, attachments, freshImageContext }) });
       entry.revision = saved.revision; entry.requestKey = saved.requestKey; entry.saved = edit;
       if (current.current === id) notify();
       return { ...saved };
@@ -32,7 +36,7 @@ export default function useWorkbenchDraft(sessionId, onError) {
   }
   function submitted(id, saved) {
     const entry = entries.current.get(id);
-    if (entry) { Object.assign(entry, saved); entry.saved = entry.edit; if (current.current === id) notify(); }
+    if (entry && saved.revision >= entry.revision) { Object.assign(entry, saved); entry.saved = entry.edit; if (current.current === id) notify(); }
   }
   useEffect(() => {
     const guard = event => { if ([...entries.current.values()].some(entry => entry.saved !== entry.edit)) { event.preventDefault(); event.returnValue = ''; } };

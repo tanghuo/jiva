@@ -1,7 +1,78 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { initDb } from '../../src/server/data/sqlite.js';
 import { createAgentWorkbenchRepository } from '../../src/server/data/agentWorkbenchRepository.js';
+
+test('unread results survive restart, coalesce per session and resist stale reads', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'jiva-unread-'));
+  const file = path.join(dir, 'library.sqlite3');
+  let db = initDb(file), repo = createAgentWorkbenchRepository(db);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const workspace = repo.createWorkspace({ kind: 'scratch', path: '.', userPath: '.', identity: 'fixture' });
+  const session = purpose => repo.createSession({ workspaceId: workspace.id, engine: 'grok-build', policy: {}, purpose, data: { imageConversation: true, title: '蓝色圆形' } });
+  const image = session('interactive'), workflow = session('workflow');
+  const finish = (id, key, state) => repo.finish(repo.startTurn(repo.queueTurn(id, key, { text: key }).id).id, state);
+  finish(workflow.id, 'workflow', 'completed');
+  finish(image.id, 'cancel', 'cancelled');
+  assert.deepEqual(repo.unreadResults(), []);
+  const first = finish(image.id, 'first', 'unknown');
+  const [previous] = repo.unreadResults();
+  assert.equal(previous.turnId, first.id);
+  const second = finish(image.id, 'second', 'failed');
+  repo.finish(second.id, 'failed');
+  const [latest] = repo.unreadResults();
+  assert.equal(latest.turnId, second.id);
+  assert.equal(latest.state, 'failed');
+  db.close();
+  db = initDb(file);
+  repo = createAgentWorkbenchRepository(db);
+  assert.deepEqual(repo.markResultRead(image.id, previous.seq), { read: false });
+  assert.deepEqual(repo.unreadResults(), [latest]);
+  assert.deepEqual(repo.markResultRead(image.id, latest.seq), { read: true });
+  assert.deepEqual(repo.markResultRead(image.id, latest.seq), { read: false });
+  assert.deepEqual(repo.unreadResults(), []);
+});
+
+test('session search finds historical prompts and streamed replies, preserving message boundaries and paging by session', t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const repo = createAgentWorkbenchRepository(db);
+  const workspace = repo.createWorkspace({ kind: 'scratch', userPath: 'fixture', path: 'fixture', identity: 'fixture' });
+  const create = purpose => repo.createSession({ workspaceId: workspace.id, engine: 'grok-build', purpose, policy: {}, data: { title: '同名会话' } });
+  const search = (query, before = Number.MAX_SAFE_INTEGER) => repo.searchSessions(query, before);
+  const oldest = create('interactive');
+  const turn = repo.startTurn(repo.queueTurn(oldest.id, 'one', { text: '100%_旧问题' }).id);
+  const emit = (type, data) => repo.event(turn.id, turn.generation, type, data);
+  emit('message.delta', { text: '建议使用 Cache[' });
+  emit('message.delta', { text: 'Key] 保存数据' });
+  emit('tool.updated', { id: 'call', title: '内部记录' });
+  emit('message.delta', { text: '另起一段' });
+  emit('message.delta', { text: '独立回复', messageId: 'next' });
+  emit('reasoning.delta', { text: '内部记录' });
+  repo.finish(turn.id, 'completed');
+  repo.queueTurn(oldest.id, 'two', { text: '100%_旧问题，继续' });
+  for (let i = 0; i < 32; i++) repo.queueTurn(create('interactive').id, 'start', { text: '100%_旧问题' });
+  repo.queueTurn(create('workflow').id, 'workflow', { text: '100%_旧问题' });
+  for (let i = 0; i < 201; i++) create('interactive');
+  assert.ok(!repo.list().some(row => row.id === oldest.id));
+  const [hit] = search('cache[key]').results;
+  assert.deepEqual(hit, { id: oldest.id, turnId: turn.id, title: '同名会话', role: 'assistant',
+    snippet: { before: '建议使用 ', match: 'Cache[Key]', after: ' 保存数据' } });
+  for (const absent of ['数据另起', '一段独立', '内部记录', '100xx旧问题', '']) {
+    assert.deepEqual(search(absent), { results: [], nextBefore: null });
+  }
+  const first = search('100%_旧问题');
+  assert.equal(first.results.length, 30);
+  const last = search('100%_旧问题', first.nextBefore);
+  assert.equal(last.nextBefore, null);
+  const hits = [...first.results, ...last.results];
+  assert.equal(hits.length, 33);
+  assert.equal(new Set(hits.map(row => row.id)).size, 33);
+  assert.equal(hits.at(-1).id, oldest.id);
+  assert.equal(hits.at(-1).role, 'user');
+});
 
 test('workbench migration, idempotent turns, event ordering, approvals and restart recovery preserve authority', t => {
   const db = initDb(':memory:'); t.after(() => db.close());

@@ -37,4 +37,4 @@ node src/cli/main.js status --url http://127.0.0.1:8765 --token-file "D:\wiki-da
 
 ## 验证
 
-自动验证覆盖匿名 API/SSE/产物/写设置拒绝、一次性兑换与过期、HttpOnly、重启轮换、CLI 发现与显式凭据、开发代理、浏览器刷新、LAN/临时分享及旧聊天回归。完整结果与桌面打包验证记录在 [工作台实施方案](agent-workbench-plan.md)第 10 节。
+自动验证覆盖匿名 API/SSE/产物/写设置拒绝、一次性兑换与过期、HttpOnly、重启轮换、CLI 发现与显式凭据、开发代理、浏览器刷新、LAN/临时分享及旧聊天回归。这些覆盖项不代表本轮重新运行了完整测试或桌面打包验证。

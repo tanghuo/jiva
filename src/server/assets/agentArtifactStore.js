@@ -1,9 +1,11 @@
-import { mkdir, writeFile, readFile, rename, rm, readdir } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rename, rm, readdir, open } from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import sharp from 'sharp';
 import { agentError } from '../../shared/domain/agentWorkbench/contracts.js';
 import { attachmentKind, attachmentError } from '../../shared/domain/agentWorkbench/attachments.js';
+import { maxGeneratedVideoBytes } from '../../shared/domain/grokVideo.js';
+import { validateVideo } from './videoFormat.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export function createAgentArtifactStore(dataDir) {
@@ -37,6 +39,23 @@ export function createAgentArtifactStore(dataDir) {
       try { await writeFile(temp, bytes, { flag: 'wx' }); await rename(temp, location(storageKey)); } finally { await rm(temp, { force: true }); }
       return { type: 'text', storageKey, hash: digest, byteSize: bytes.length, mimeType: 'text/plain', producer: 'application-workflow-task', metadata };
     },
+    async saveVideo(bytes, metadata) {
+      if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > maxGeneratedVideoBytes) throw agentError('INVALID_VIDEO', '生成视频须在 64 MiB 以内');
+      const digest = hash(bytes), storageKey = `${digest}-${randomUUID()}.mp4`;
+      await mkdir(staging, { recursive: true }); await mkdir(objects, { recursive: true });
+      const temp = path.join(staging, `${randomUUID()}.tmp`);
+      try {
+        const handle = await open(temp, 'wx+');
+        try { await handle.writeFile(bytes); await validateVideo(handle, bytes.length, 'mp4'); }
+        finally { await handle.close(); }
+        await rename(temp, location(storageKey));
+      } finally { await rm(temp, { force: true }); }
+      return { type: 'video', storageKey, hash: digest, byteSize: bytes.length, mimeType: 'video/mp4', producer: 'application-video-task', metadata };
+    },
+    async openVideo(artifact) {
+      if (artifact.type !== 'video') throw agentError('NOT_VIDEO', '请选择视频产物');
+      return { handle: await open(location(artifact.storageKey), 'r'), contentType: artifact.mimeType, byteSize: artifact.byteSize, contentHash: artifact.hash };
+    },
     async saveImage(bytes, metadata = {}) {
       if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 25 * 1024 * 1024) throw agentError('INVALID_IMAGE', '图片须在 25 MiB 以内');
       const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'warning' }), info = await image.metadata();
@@ -57,6 +76,13 @@ export function createAgentArtifactStore(dataDir) {
     async modelImage(artifact) {
       return this.previewImage(await this.read(artifact));
     },
+    async imageReference(input, mimeType) {
+      const limit = 2 * 1024 * 1024;
+      if (input.length <= limit) return { type: 'image', mimeType, data: input.toString('base64') };
+      const bytes = await sharp(input, { limitInputPixels: 40000000 }).rotate().resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90 }).toBuffer();
+      if (bytes.length > limit) throw agentError('IMAGE_LIMIT', '参考图仍过大，请缩小后再添加');
+      return { type: 'image', mimeType: 'image/webp', data: bytes.toString('base64') };
+    },
     async previewImage(input) {
       const bytes = await sharp(input, { limitInputPixels: 40000000 }).rotate().resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
       if (bytes.length > 2 * 1024 * 1024) throw agentError('IMAGE_LIMIT', '缩略图仍过大，请另选参考图');
@@ -66,16 +92,16 @@ export function createAgentArtifactStore(dataDir) {
       if (!Number.isSafeInteger(attemptId) || attemptId < 1) throw agentError('INVALID_ATTEMPT', '无效尝试标识');
       const dir = path.join(dataDir, 'agent-task-workspaces', String(attemptId)); await mkdir(dir, { recursive: true }); return dir;
     },
-    async stageResult(attemptId, bytes) {
-      if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 25 * 1024 * 1024) throw agentError('INVALID_IMAGE', '图片须在 25 MiB 以内');
+    async stageResult(attemptId, bytes, limit = 25 * 1024 * 1024) {
+      if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > limit) throw agentError('ARTIFACT_LIMIT', '生成结果为空或超过大小限制');
       const directory = await this.attemptDirectory(attemptId), temp = path.join(directory, `result-${randomUUID()}.tmp`);
       try { await writeFile(temp, bytes, { flag: 'wx' }); await rename(temp, path.join(directory, 'result.bin')); }
       finally { await rm(temp, { force: true }); }
       return { hash: hash(bytes), byteSize: bytes.length };
     },
-    async stagedResult(attemptId, expected) {
+    async stagedResult(attemptId, expected, limit = 25 * 1024 * 1024) {
       const bytes = await readFile(path.join(await this.attemptDirectory(attemptId), 'result.bin'));
-      if (bytes.length > 25 * 1024 * 1024 || expected && (hash(bytes) !== expected.hash || bytes.length !== expected.byteSize)) throw agentError('ARTIFACT_CORRUPT', '取回暂存文件已变化', 410);
+      if (bytes.length > limit || expected && (hash(bytes) !== expected.hash || bytes.length !== expected.byteSize)) throw agentError('ARTIFACT_CORRUPT', '取回暂存文件已变化', 410);
       return bytes;
     },
     async materialize(artifact, directory) { const file = path.join(directory, artifact.storageKey); await writeFile(file, await this.read(artifact), { flag: 'wx' }); return file; },

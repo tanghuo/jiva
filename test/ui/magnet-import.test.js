@@ -12,12 +12,90 @@ import { createMagnetImportRepository } from '../../src/server/data/magnetImport
 import { torrentMagnet } from '../../src/server/assets/torrentMagnet.js';
 
 const browserPath = resolveBrowserPath();
+test('dismissed magnet reminders survive reload and restart until pending tasks change', { timeout: 60000, skip: !browserPath }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'magnet-notice-ui-'));
+  const dataDir = path.join(root, 'data');
+  await mkdir(dataDir);
+  const db = initDb(path.join(dataDir, 'library.sqlite3'));
+  const repo = createMagnetImportRepository(db), connection = repo.connect('123', 'Test');
+  function pendingTask(hash) {
+    const task = repo.create({ connectionId: connection.id, spaceId: 1, source: { hash: hash.repeat(40) } });
+    return repo.save({ ...task, state: 'attention' });
+  }
+  const first = pendingTask('a');
+  let app, context, page;
+  t.after(async () => { await context?.close(); await app?.close(); db.close(); await rm(root, { recursive: true, force: true }); });
+  async function start() {
+    app = await createServer({ port: 0, dataDir });
+    context = await chromium.launchPersistentContext(path.join(root, 'profile'), { executablePath: browserPath, headless: true });
+    page = await context.newPage();
+    await stubWorkbenchModels(page);
+  }
+  async function afterPoll(navigate) {
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/magnet-imports');
+    await navigate();
+    await (await response).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  }
+  await start();
+  await page.goto(app.url);
+  const notice = () => page.getByLabel('磁力导入通知');
+  await notice().getByRole('button', { name: '收起' }).click();
+  await afterPoll(() => page.reload());
+  assert.equal(await notice().count(), 0);
+  await context.close();
+  await app.close();
+  repo.save({ ...first, cacheBytes: 42 });
+  await start();
+  await afterPoll(() => page.goto(app.url));
+  assert.equal(await notice().count(), 0);
+  // A retry can return to the same state between two polls.
+  const retry = repo.save({ ...repo.get(first.id), state: 'queued' });
+  repo.save({ ...retry, state: 'attention' });
+  await page.reload();
+  await notice().getByText('1 个磁力导入任务待确认或待处理').waitFor();
+  await notice().getByRole('button', { name: '收起' }).click();
+  pendingTask('b');
+  await notice().getByText('2 个磁力导入任务待确认或待处理').waitFor({ timeout: 20000 });
+});
+
+test('unknown submission can be explicitly resubmitted from its original task', { timeout: 60000, skip: !browserPath }, async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'magnet-resubmit-ui-'));
+  const db = initDb(path.join(dataDir, 'library.sqlite3'));
+  const repo = createMagnetImportRepository(db), connection = repo.connect('123', 'Test');
+  const source = { original: `magnet:?xt=urn:btih:${'a'.repeat(40)}`, hash: 'a'.repeat(40), magnet: `magnet:?xt=urn:btih:${'a'.repeat(40)}` };
+  const run = repo.create({ connectionId: connection.id, spaceId: 1, source });
+  repo.save({ ...run, accountId: '123', state: 'attention', submitIntent: true, errorCode: 'SUBMISSION_UNKNOWN' });
+  db.close();
+  let submissions = 0;
+  const app = await createServer({ port: 0, dataDir, importAdapter: { available: async () => true, async call(_account, action, _fields, options) {
+    if (action === 'tasks') {
+      if (!submissions) assert.equal(options.fresh, true);
+      return submissions ? [{ info_hash: source.hash, status: 1 }] : [];
+    }
+    assert.equal(action, 'submit'); submissions++; return [source.hash];
+  } } });
+  let browser;
+  t.after(async () => { await browser?.close(); await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  const page = await browser.newPage(); await stubWorkbenchModels(page);
+  await page.goto(`${app.url}#imports?task=${run.id}`);
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.getByRole('button', { name: '重新提交到 115', exact: true }).click();
+  assert.equal(submissions, 0);
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '重新提交到 115', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.magnet-task-detail')?.innerText.includes('远端等待'));
+  assert.equal(submissions, 1);
+  assert.equal(await page.getByRole('button', { name: '重新提交到 115', exact: true }).count(), 0);
+});
 test('expired task offers login beside the error and opens the QR connection panel', { timeout: 60000, skip: !browserPath }, async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'magnet-login-ui-'));
   const db = initDb(path.join(dataDir, 'library.sqlite3'));
   const repo = createMagnetImportRepository(db), connection = repo.connect('123', 'Test 115');
   const run = repo.create({ connectionId: connection.id, spaceId: 1, source: { original: 'magnet:test', hash: 'a'.repeat(40), magnet: 'magnet:test' } });
   repo.save({ ...run, accountId: '123', state: 'attention', stage: 'wait', remoteName: 'My download.zip', remoteStatus: '排队中', errorCode: 'AUTH_REQUIRED', error: '115 登录失效，请用原账号重新登录' });
+  repo.event(run.id, { type: 'remote_failed', stage: 'submit', action: 'submit', code: '115_TIMEOUT' });
   db.close();
   let logins = 0;
   const adapter = {
@@ -38,6 +116,12 @@ test('expired task offers login beside the error and opens the QR connection pan
   assert.match(await page.getByLabel('任务详情', { exact: true }).innerText(), /上次 115 状态：排队中/);
   assert.match(await page.getByLabel('任务详情', { exact: true }).innerText(), /115 任务名：My download.zip/);
   assert.match(await page.getByLabel('导入任务列表', { exact: true }).innerText(), /My download.zip/);
+  await page.getByText('来源与处理记录', { exact: true }).click();
+  assert.match(await page.locator('.magnet-event-log').innerText(), /115_TIMEOUT/);
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('link', { name: '导出完整日志' }).click();
+  const download = await downloadPromise;
+  assert.equal(download.suggestedFilename(), `magnet-import-${run.id}-logs.json`);
 });
 test('torrent files paste from Wiki, choose, drop and native clipboard visibly fill the magnet form', { timeout: 60000, skip: !browserPath }, async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'torrent-input-ui-'));
@@ -97,6 +181,7 @@ test('magnet task survives navigation, previews and confirms into its fixed spac
   await page.getByRole('button', { name: '确认导入所选图集', exact: true }).click();
   await page.getByRole('heading', { name: '任务 #1 · 已完成', exact: true }).waitFor({ timeout: 15000 });
   await page.getByRole('button', { name: /打开图集 #/ }).click();
+  await page.getByRole('button', { name: '图集信息', exact: true }).click();
   await page.getByRole('link', { name: '导入来源 · 任务 #1', exact: true }).waitFor();
   assert.deepEqual(errors, []);
 });

@@ -1,5 +1,7 @@
 # Antigravity 工作台接入
 
+> 状态说明：本文保留接入与阶段验证。当前会话审批模式支持服务端确认的运行中更新，详见 [工作台指南](agent-workbench-usage.md)；下文“下一轮生效”属于当时实现记录。
+
 目标：在现有工作台选择 Google Antigravity，使用官方 ACP 服务端运行本机 Agent。
 
 ## 已验证事实

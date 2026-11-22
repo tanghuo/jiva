@@ -4,6 +4,8 @@ import { preloadImage } from "./imagePreload.js";
 import VideoCardPreview from "./VideoCardPreview.jsx";
 import { apiUrl } from "./api.js";
 import { elementLabel, imagePreviewWidths } from "../../shared/domain/elements.js";
+import { learningTopic } from "../../shared/domain/learning.js";
+import './learning.css';
 
 // Keep measured proportions across filter changes without retaining decoded images.
 const previewRatios = new Map();
@@ -74,6 +76,7 @@ function noteBodyPreview(element, heading) {
 
 export default function ElementCard({ element, onOpen, onRestore, onSelect, selected = false, disabled, loading = "lazy" }) {
   const title = elementLabel(element);
+  const topic = learningTopic(element);
   const image = element.kind === "image";
   const canPreview = image && (!element.deletedAt || Boolean(element.image.thumbnailUrl));
   const thumbnailUrl = element.image?.thumbnailUrl || `/api/elements/${element.id}/thumbnail`;
@@ -141,7 +144,7 @@ export default function ElementCard({ element, onOpen, onRestore, onSelect, sele
         </div>
       : image ? <div className={`wiki-card-image${imageRatio ? " has-ratio" : ""}`} style={imageRatio ? { "--wiki-image-ratio": imageRatio } : undefined}>{!canPreview ? <ImageIcon size={34} /> : preview === "error" ? <span className="wiki-card-image-error"><ImageIcon size={24} />预览无法加载</span> : <>{previewSize && requested && <img ref={imageNode} key={attempt} src={sizedThumbnail(400)} srcSet={imagePreviewWidths.map((width) => `${sizedThumbnail(width)} ${width}w`).join(", ")} sizes={previewSize} alt={title} loading="eager" decoding="async" onLoad={loaded} onError={() => { finishPreload.current?.(); setPreview("error"); }} />}{pending && <span className="wiki-card-image-loading" aria-hidden="true"><ImageIcon size={24} />正在加载预览…</span>}</>}</div>
         : element.kind === "video" ? <VideoCardPreview key={element.id} element={element} disabled={disabled || Boolean(onSelect)} />
-          : <div className="wiki-card-text">{face === "prompt" ? <p className="wiki-card-note-kind">提示词</p> : face === "material" ? <p className="wiki-card-note-kind"><BookOpen size={13} aria-hidden="true" /> 资料</p> : <span className="wiki-card-note-quote" aria-hidden="true">“</span>}{(() => { const heading = noteHeading(element, title); const preview = noteBodyPreview(element, heading); return <><strong className="wiki-card-note-title">{heading}</strong>{preview ? <p className="wiki-card-note-body">{preview}</p> : null}</>; })()}</div>}
+          : <div className="wiki-card-text">{topic ? <p className="wiki-card-note-kind"><BookOpen size={13} aria-hidden="true" />{topic.status === 'clarifying' ? '学习 · 待澄清' : '学习主题'}</p> : face === "prompt" ? <p className="wiki-card-note-kind">提示词</p> : face === "material" ? <p className="wiki-card-note-kind"><BookOpen size={13} aria-hidden="true" /> 资料</p> : <span className="wiki-card-note-quote" aria-hidden="true">“</span>}{(() => { const heading = topic?.title || noteHeading(element, title); const preview = topic ? topic.goal || topic.question || topic.next : noteBodyPreview(element, heading); return <><strong className="wiki-card-note-title">{heading}</strong>{preview ? <p className="wiki-card-note-body">{preview}</p> : null}</>; })()}{topic && topic.steps.length > 0 && <div className="wiki-card-learning-progress"><span>学习路径 {topic.completed} / {topic.steps.length}</span><progress aria-label="学习路径完成进度" value={topic.completed} max={topic.steps.length} /></div>}</div>}
       {element.kind !== "album" && element.tags?.length > 0 && <div className="wiki-card-tags" title={element.tags.join(" · ")}>{element.tags.slice(0, 2).map((tag) => <span className="wiki-tag" key={tag}>{tag}{element.aiTags?.some((a) => a.name === tag) && <span className="ai-source" title="AI 添加，打开内容查看整理记录">AI</span>}</span>)}{element.tags.length > 2 && <span className="wiki-card-tag-count">+{element.tags.length - 2}</span>}</div>}
     </button>
     {element.copyCount > 0 && <div className={`wiki-card-copy-count${face === "prompt" ? " is-prompt-count" : ""}`} title="累计复制成功次数；历史未记录的操作不计入，相似堆叠仅显示当前封面内容的次数。"><Copy size={12} aria-hidden="true" />复制 {element.copyCount} 次</div>}

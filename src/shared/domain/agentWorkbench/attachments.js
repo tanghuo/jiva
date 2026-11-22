@@ -1,4 +1,5 @@
 export const maxWorkbenchAttachments = 8;
+export const maxImageConversationReferences = 5;
 export const maxAttachmentBytes = 25 * 1024 * 1024;
 
 export function attachmentKind({ name = '', type = '' } = {}) {

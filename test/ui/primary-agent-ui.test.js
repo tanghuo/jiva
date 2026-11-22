@@ -33,6 +33,7 @@ test('primary Agent navigation and reference basket open a workbench draft, expl
   await page.addInitScript(() => { localStorage.setItem('wikiChatDraft:old', '{"text":"旧草稿"}'); });
   await page.goto(app.url + '#wiki');
   const sidebar = page.getByRole('complementary', { name: '内容导航' });
+  await sidebar.waitFor();
   assert.equal(await sidebar.getByRole('link', { name: 'Agent 工作台', exact: true }).count(), 1);
   assert.equal(await sidebar.getByRole('link', { name: 'Agent 对话', exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('wikiChatDraft:old')), null);

@@ -9,6 +9,8 @@ export function workbenchTimeline(events, turn) {
   let lastType;
   for (const event of events) {
     if (event.turnId !== turn.id) continue;
+    // A failed image turn displays its final reason from the persisted turn.
+    if (event.type === 'turn.finished' && turn.data?.imageTaskId && turn.state === 'failed') continue;
     const data = Object.fromEntries(Object.entries(event.data || {}).filter(([, value]) => value !== undefined));
     if (event.type === 'tool.updated') {
       if (data.status !== undefined) data.status = toolStatus(data.status);

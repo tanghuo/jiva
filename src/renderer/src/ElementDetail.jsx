@@ -21,6 +21,9 @@ import EmbeddedPrompt from "./EmbeddedPrompt.jsx";
 import VideoMarkerReferences from "./VideoMarkerReferences.jsx";
 import VisualMatches from "./VisualMatches.jsx";
 import VideoDetailBlocks from "./features/video-analysis/VideoDetailBlocks.jsx";
+import { learningTopic } from "../../shared/domain/learning.js";
+import LearningContent from "./LearningContent.jsx";
+import LearningCapabilityAction from './LearningCapabilityAction.jsx';
 
 export default function ElementDetail({ id, contextId, markerId, videoPosition, navigation, prepared, relationPage: page, onRelationPage: setPage, restoreScroll = 0, externalRevision = 0, externalBusy = false, onBusyChange, onBack, onOpen, onChanged, onTrashed, onAddReference, onContentContextMenu, readOnly = false, headerActions, onRequestMove }) {
   const [revision, setRevision] = useState(0);
@@ -43,6 +46,7 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
   const [imageFailed, setImageFailed] = useState(false);
   const [imageAttempt, setImageAttempt] = useState(0);
   const restoredScroll = useRef(false);
+  const retainedLearning = useRef(null);
   const [currentId, setCurrentId] = useState(id);
   const changedElement = currentId !== id;
   if (changedElement) {
@@ -51,13 +55,15 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
     setSelectedTag(null); setRenaming(null); setRelationKind(null); setBusy(false);
     setSeekPosition(videoPosition || null); setVisualFrameRequest(null);
     setMessage(""); setError(""); setImageReady(false); setImageFailed(false); setImageAttempt(0);
-    retainedVideo.current = null; restoredScroll.current = false;
+    retainedVideo.current = null; retainedLearning.current = null; restoredScroll.current = false;
   }
   const resourceRevision = `${changedElement ? 0 : revision}:${externalRevision}`;
   const detail = useWikiResource(`/api/elements/${id}`, resourceRevision, 0, 0, prepared?.element);
   const related = useWikiResource(`/api/elements/${id}/relations?page=${page}`, resourceRevision, 0, 0, page === 1 ? prepared?.relations : null);
   if (detail.data?.kind === "video") retainedVideo.current = detail.data;
-  const element = detail.data || (detail.loading ? retainedVideo.current : null);
+  if (detail.data) retainedLearning.current = learningTopic(detail.data) ? detail.data : null;
+  const element = detail.data || (detail.loading ? retainedVideo.current || retainedLearning.current : null);
+  const topic = learningTopic(element);
   const canOrganize = element && !readOnly && !element.record && !element.localOnly;
   useEffect(() => { setSeekPosition(videoPosition || null); }, [videoPosition]);
   useEffect(() => { onBusyChange(busy); return () => onBusyChange(false); }, [busy, onBusyChange]);
@@ -143,8 +149,8 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
     {/* Top glass bar: back + title on the left, secondary actions and the ··· menu on the right. */}
     <header className="wiki-detail-bar wiki-detail-sticky-navigation">
       <div className="wiki-detail-bar-start">
-        <button className="text-button button-sm wiki-back" onClick={onBack} disabled={busy}><ArrowLeft size={14} />返回</button>
-        {element && <div className="wiki-detail-header" inert={navigation?.switching || undefined}><span className="wiki-eyebrow">{elementKindLabels[element.kind]}</span><h1 title={elementLabel(element)}>{elementLabel(element)}</h1></div>}
+        <button data-gesture-back className="text-button button-sm wiki-back" onClick={onBack} disabled={busy}><ArrowLeft size={14} />返回</button>
+        {element && <div className="wiki-detail-header" inert={navigation?.switching || undefined}><span className="wiki-eyebrow">{elementKindLabels[element.kind]}</span><h1 title={topic?.title || elementLabel(element)}>{topic?.title || elementLabel(element)}</h1></div>}
       </div>
       <div className="wiki-detail-bar-end">
         {element?.kind !== "image" && adjacentNavigation}
@@ -156,7 +162,7 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
         {!readOnly && <details className="library-menu wiki-detail-menu" onKeyDown={(event) => { if (event.key === "Escape" && event.currentTarget.open) { event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); } }}>
           <summary aria-label="更多内容操作" title="更多操作"><MoreHorizontal size={18} /></summary>
           <div className="menu-panel">
-            {!element.localOnly && ["text", "image", "video"].includes(element.kind) && <label className="wiki-material-filter wiki-detail-menu-check"><input type="checkbox" checked={Boolean(element.material)} disabled={busy || externalBusy} onChange={(event) => setMaterial(event.target.checked)} />标记为资料{element.kind === "video" && <span className="wiki-material-note">（仅库内筛选；视频不能发给 Agent）</span>}</label>}
+            {!element.localOnly && ["text", "image", "video"].includes(element.kind) && <label className="wiki-material-filter wiki-detail-menu-check"><input type="checkbox" checked={Boolean(element.material)} disabled={busy || externalBusy} onChange={(event) => setMaterial(event.target.checked)} />标记为资料</label>}
             {element.kind === "image" && window.wikiDesktop?.setWallpaper && <button disabled={busy || externalBusy} onClick={setWallpaper}><Monitor size={15} />设为桌面壁纸</button>}
             {onRequestMove && <button disabled={busy || externalBusy} onClick={(event) => { event.currentTarget.closest("details").open = false; onRequestMove(element); }}><span>移动到…</span></button>}
             <button className="danger-quiet" aria-label="移入回收站" onClick={(event) => { event.currentTarget.closest("details").open = false; mutate(`/api/elements/${id}`, "DELETE", () => onTrashed(element)); }} disabled={busy || externalBusy}><Trash2 size={15} /><span>移入回收站</span></button>
@@ -177,7 +183,8 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
             onLoad={() => { setImageReady(true); setImageFailed(false); }} onError={() => { setImageReady(true); setImageFailed(true); }} />{adjacentNavigation}</div>
             : element.kind === "video" ? <VideoDetailBlocks id={id} element={element} videoPlayer={videoPlayer} revision={revision} externalRevision={externalRevision} refresh={refresh} setSeekPosition={setSeekPosition} setVisualFrameRequest={setVisualFrameRequest} visualMatchesRef={visualMatches} seekPosition={seekPosition} markerId={markerId} onOpen={onOpen} setBusy={setBusy} externalBusy={externalBusy} readOnly={readOnly} /> : <div className="wiki-text-document">
               <div className="wiki-text-actions"><button className="text-button" onClick={copy}><Copy size={15} />复制文字</button></div>
-              {element.body ? <pre>{element.body}</pre> : <p className="wiki-muted">{readOnly ? "暂无正文" : "可以关联图片或文字。"}</p>}
+              {topic ? <LearningContent key={id} element={element} topic={topic} readOnly={readOnly} disabled={busy || externalBusy} onChanged={refresh} /> : element.body ? <pre>{element.body}</pre> : <p className="wiki-muted">{readOnly ? "暂无正文" : "可以关联图片或文字。"}</p>}
+              {!topic && element.kind === 'text' && !element.record && !element.localOnly && !readOnly && <LearningCapabilityAction key={`${id}:${element.updatedAt}`} element={element} disabled={busy || externalBusy} onChanged={refresh} />}
             </div>}
           <div inert={navigation?.switching || undefined}>
           {imageFailed && <p className="wiki-error" role="alert">原图无法加载。如文件缺失，请从备份恢复。<button onClick={() => { setImageReady(false); setImageFailed(false); setImageAttempt((n) => n + 1); }}>重新加载图片</button></p>}
@@ -223,7 +230,7 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
     {error && <p className="wiki-error" role="alert">{error}</p>}
     {message && <p className="wiki-feedback" role="status">{message}</p>}
     {modal === "organization" && <DialogFrame bare label="整理记录" className="wiki-dialog organization-dialog" onClose={closeOrganization} title="整理记录" closeLabel="关闭整理记录" busy={busy}>
-      {element?.kind === "video" && <p className="wiki-muted">整理会比较视频首帧与候选图片、视频首帧，确认后建立“相似”关联。首帧相似不代表整段视频相同。</p>}
+      {element?.kind === "video" && <p className="wiki-muted">按视频首帧查找相似内容。</p>}
       <OrganizationPanel key={id} elementId={id} initialResultId={organizationResultId} onChanged={refresh} onBusyChange={setBusy} disabled={externalBusy} />
     </DialogFrame>}
     {["edit", "tags"].includes(modal) && element && <ElementEditor key={`${id}:${modal}`} tagsOnly={modal === "tags"} element={element} onBusyChange={setBusy} onClose={() => setModal("")} onSaved={() => { setModal(""); refresh(); setMessage(modal === "tags" ? "标签已更新" : "内容已更新"); }} />}

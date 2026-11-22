@@ -15,6 +15,7 @@ export default function AddContentDialog({ value, onChange, onChooseFiles, onClo
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [material, setMaterial] = useState(false);
   const locked = useRef(false);
+  const saveButton = useRef(null);
   const single = value.entries.length === 1;
   const loading = value.entries.some(entry => entry.loading);
   const pending = value.entries.filter((entry) => !entry.saved && !entry.loading && (entry.file || entry.body.trim()));
@@ -36,7 +37,8 @@ export default function AddContentDialog({ value, onChange, onChooseFiles, onClo
   useEffect(() => {
     const entry = value.entries.find((item) => item.kind === "text" && !item.body.trim());
     // Dialog has opened by this effect. Focus now so a later frame cannot steal the user's next input.
-    document.getElementById(`draft-${entry?.key}`)?.focus();
+    const input = entry && document.getElementById(`draft-${entry.key}`);
+    (input || saveButton.current)?.focus();
   }, []);
   function updateEntry(key, patch) {
     onChange((current) => ({ ...current, entries: current.entries.map((entry) => entry.key === key ? { ...entry, ...patch } : entry) }));
@@ -75,33 +77,30 @@ export default function AddContentDialog({ value, onChange, onChooseFiles, onClo
           completed.push(element); updateEntry(entry.key, { saved: element }); onSaved(element, entry);
         } catch (failure) { failures++; updateEntry(entry.key, { error: failure.message }); }
       }
-      if (failures) setError(`${failures} 项未保存，草稿已保留。可以修改或移除后重试，已保存的项会跳过。`);
+      if (failures) setError(`${failures} 项未保存，草稿已保留。`);
       else onComplete(completed);
     } finally { locked.current = false; setSaving(null); setBusy(false); }
   }
   const drafts = <div className="wiki-draft-list">{value.entries.map((entry, index) => <ContentDraft key={entry.key} entry={entry} index={index} single={single} busy={busy} saving={saving === entry.key}
     onChange={(patch) => updateEntry(entry.key, patch)} onRemove={() => onChange((current) => ({ ...current, entries: current.entries.filter((item) => item.key !== entry.key) }))} />)}</div>;
-  return <><DialogFrame bare title="添加内容" description={single ? "预览并保存这项内容。文字支持 Markdown。" : "图片、视频和文字可以放在一起，每一项独立保存。"} className={`wiki-dialog wiki-composer${single ? " wiki-composer-single" : ""}`} closeLabel="关闭添加内容" busy={busy} onClose={requestClose} onSubmit={submit}
+  return <><DialogFrame bare title="添加内容" className={`wiki-dialog wiki-composer${single ? " wiki-composer-single" : ""}`} closeLabel="关闭添加内容" busy={busy} onClose={requestClose} onSubmit={submit}
     footerClassName="wiki-composer-footer"
     footer={<>
         <div className="wiki-composer-tools"><button type="button" disabled={busy} onClick={addText}><FileText size={16} />添加文字</button><button type="button" disabled={busy} onClick={onChooseFiles}><Upload size={16} />导入文件</button></div>
         {!single && <span className="wiki-muted">待保存 {pending.length} 项{saved.length > 0 && ` · 已保存 ${saved.length} 项`}</span>}
         <button type="button" disabled={busy} onClick={requestClose}>{saved.length ? "关闭" : "取消"}</button>
-        <Button variant="primary" type="submit" disabled={busy || loading || !pending.length}><Save size={16} />{busy ? "正在保存…" : saved.length || value.entries.some((entry) => entry.error) ? "重试未保存项" : single ? "保存" : "保存全部"}</Button>
+        <Button ref={saveButton} variant="primary" type="submit" disabled={busy || loading || !pending.length}><Save size={16} />{busy ? "正在保存…" : saved.length || value.entries.some((entry) => entry.error) ? "重试未保存项" : single ? "保存" : "保存全部"}</Button>
       </>}>
       <div className="wiki-form-fields">
         {single && drafts}
         <label className="wiki-material-filter"><input type="checkbox" checked={material} disabled={busy || saved.length > 0} onChange={(event) => setMaterial(event.target.checked)} />本次内容标记为资料</label>
-        <div className="wiki-composer-tags"><TagInput label="本次标签" value={value.tags} disabled={busy || saved.length > 0}
+        <TagInput label="本次标签" value={value.tags} disabled={busy || saved.length > 0}
           onChange={(tags) => { onChange((current) => ({ ...current, tags })); setError(""); }} />
-          {!single && <p className="wiki-muted">这些标签会加到本次所有内容上，每项也可以单独补充。</p>}</div>
         {!single && drafts}
-        <p className="wiki-muted">可粘贴、拖入或导入图片、视频及 MD、TXT 文件。文字支持 UTF-8，最多 12000 字；图片最多 25 MiB，视频最多 1 GiB。</p>
+        <p className="wiki-muted">可粘贴或拖入图片、视频、Markdown 和 TXT 文件。</p>
         {error && <p className="wiki-error" role="alert">{error}</p>}
       </div>
   </DialogFrame>
-    {confirmDiscard && <ConfirmDialog title="放弃未保存内容？" cancelLabel="继续编辑" confirmLabel="放弃未保存内容" onCancel={() => setConfirmDiscard(false)} onConfirm={onClose}>
-      <p>未保存的文字、图片、视频和标签会被丢弃。已经保存成功的内容会保留。</p>
-    </ConfirmDialog>}
+    {confirmDiscard && <ConfirmDialog title="放弃未保存内容？" cancelLabel="继续编辑" confirmLabel="放弃未保存内容" onCancel={() => setConfirmDiscard(false)} onConfirm={onClose} />}
   </>;
 }

@@ -1,13 +1,17 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Settings, History } from "lucide-react";
+import { Bell, Settings, History } from "lucide-react";
+import useSessionNotifications, { resultLabel } from './features/agentWorkbench/useSessionNotifications.js';
+import SessionNotificationList from './SessionNotificationList.jsx';
+import { Toast } from './ui/Toast.jsx';
 import KeyboardShortcuts from "./KeyboardShortcuts.jsx";
 import { isEditableTarget, overlayOpen } from "./shortcuts.js";
+import { installBackGesture } from "./backGesture.js";
 import WikiApp from "./WikiApp.jsx";
 import AlbumImportStatus from "./AlbumImportStatus.jsx";
 import MagnetImportStatus from './MagnetImportStatus.jsx';
 import SettingsDialog from "./SettingsDialog.jsx";
 import LiquidGlassController from "./LiquidGlassController.jsx";
-import WikiSidebar from "./WikiSidebar.jsx";
+import WikiSidebar, { wikiSections } from "./WikiSidebar.jsx";
 import AgentSourcePreview from "./AgentSourcePreview.jsx";
 import TokenUsagePanel from "./TokenUsagePanel.jsx";
 import ReferenceTray from "./ReferenceTray.jsx";
@@ -17,7 +21,7 @@ import OrganizationPanel from "./OrganizationPanel.jsx";
 import TemporaryShares from "./TemporaryShares.jsx";
 import { request } from "./api.js";
 import useQuota from './useQuota.js';
-import QuotaFloat from './QuotaFloat.jsx';
+import QuotaFloat, { QuotaRing } from './QuotaFloat.jsx';
 import PageErrorBoundary from './PageErrorBoundary.jsx';
 import { useQuotaPreferences } from './quotaPreferences.js';
 import { applySpaceAccent, readStoredSpaceId, writeStoredSpaceId } from './spacePreferences.js';
@@ -55,14 +59,22 @@ const currentSection = () => {
 };
 
 export default function App() {
+  const { stream: sessionStream, unread, recent } = useSessionNotifications(!lanGuest);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  function openResult(result) {
+    setNotificationsOpen(false);
+    window.location.hash = `workbench?session=${result.sessionId}&turn=${result.turnId}`;
+  }
   const quotaPreferences = useQuotaPreferences();
   const quota = useQuota(!lanGuest && quotaPreferences.enabled);
   const [spaces, setSpaces] = useState([]);
+  const [spacesLoaded, setSpacesLoaded] = useState(false);
   const [currentSpaceId, setCurrentSpaceId] = useState(() => readStoredSpaceId());
   const [spaceSwitching, setSpaceSwitching] = useState(false);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   const [spaceBusy, setSpaceBusy] = useState(false);
   const spaceSwitchTimer = useRef(null);
+  const restoreSpaceFocus = useRef(false);
   const currentSpace = spaces.find((space) => space.id === currentSpaceId) || spaces[0] || null;
   useEffect(() => {
     try {
@@ -72,9 +84,17 @@ export default function App() {
   const [section, setSection] = useState(currentSection);
   const [visited, setVisited] = useState(() => new Set([section]));
   const workspaceScroll = useRef({});
-  const wikiCurrentTab = useRef("all");
-  const wikiTabChanged = useCallback((key) => { wikiCurrentTab.current = key; }, []);
+  const wikiCurrentTab = useRef(wikiSections.some(tab => tab.key === history.state?.wikiTab) ? history.state.wikiTab : "all");
+  const wikiTabChanged = useCallback((key) => {
+    wikiCurrentTab.current = key;
+    if (currentSection() === "wiki" && history.state?.wikiTab !== key) history.replaceState({ ...history.state, wikiTab: key }, "");
+  }, []);
   const [wikiTabRequest, setWikiTabRequest] = useState(null);
+  function chooseWikiTab(key) {
+    // The current scroll position belongs to the workspace hosting this sidebar.
+    setWikiTabRequest({ key, scroll: workspaceScroll.current.wiki || 0 });
+    window.location.hash = "wiki";
+  }
   const [wikiRevision, setWikiRevision] = useState(0), [openRequest, setOpenRequest] = useState(null);
   const refreshWiki = useCallback(() => setWikiRevision((n) => n + 1), []);
   useEffect(() => {
@@ -93,6 +113,7 @@ export default function App() {
           applySpaceAccent(next.color);
         }
       } catch { /* Space list loads with the shell; content requests fall back to the default space. */ }
+      finally { if (!cancelled) setSpacesLoaded(true); }
     })();
     return () => { cancelled = true; };
   }, []);
@@ -102,8 +123,14 @@ export default function App() {
     writeStoredSpaceId(currentSpace.id);
     applySpaceAccent(currentSpace.color);
   }, [currentSpace?.id, currentSpace?.color]);
-  function selectSpace(space) {
+  function selectSpace(space, { restoreFocus = false } = {}) {
     if (!space || space.id === currentSpaceId) return;
+    restoreSpaceFocus.current = restoreFocus && section === "wiki";
+    setOpenRequest(null);
+    setSourcePreview(null);
+    setWikiTabRequest(null);
+    workspaceScroll.current.wiki = 0;
+    if (section === 'wiki') window.scrollTo(0, 0);
     setSpaceSwitching(true);
     setCurrentSpaceId(space.id);
     writeStoredSpaceId(space.id);
@@ -113,6 +140,13 @@ export default function App() {
     clearTimeout(spaceSwitchTimer.current);
     spaceSwitchTimer.current = setTimeout(() => setSpaceSwitching(false), 150);
   }
+  useLayoutEffect(() => {
+    if (!restoreSpaceFocus.current) return;
+    restoreSpaceFocus.current = false;
+    // Changing spaces remounts the Wiki sidebar along with the content view.
+    const trigger = [...document.querySelectorAll(".space-switcher-trigger")].find((button) => button.getClientRects().length);
+    trigger?.focus({ preventScroll: true });
+  }, [currentSpaceId]);
   async function createSpace(payload) {
     setSpaceBusy(true);
     try {
@@ -185,16 +219,25 @@ export default function App() {
       setVisited((current) => current.has(next) ? current : new Set([...current, next]));
       if (next !== "wiki") setOpenRequest(null);
     };
+    const restoreTab = (event) => {
+      if (uploading || currentSection() !== "wiki" || !wikiSections.some(tab => tab.key === event.state?.wikiTab)) return;
+      setWikiTabRequest({ key: event.state.wikiTab, scroll: section === "wiki" ? window.scrollY : workspaceScroll.current.wiki || 0 });
+    };
+    window.addEventListener("popstate", restoreTab);
     window.addEventListener("hashchange", change);
-    return () => window.removeEventListener("hashchange", change);
+    return () => { window.removeEventListener("popstate", restoreTab); window.removeEventListener("hashchange", change); };
   }, [uploading, section]);
   useLayoutEffect(() => {
+    // A requested category change restores its own position in WikiApp. The
+    // previous workspace position may belong to a much longer category.
+    if (section === "wiki" && wikiTabRequest && wikiTabRequest.key !== wikiCurrentTab.current) return;
     const frame = requestAnimationFrame(() => window.scrollTo(0, workspaceScroll.current[section] || 0));
     return () => cancelAnimationFrame(frame);
   }, [section]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false), [searchRequest, setSearchRequest] = useState(null);
   const shortcutState = useRef({});
   shortcutState.current = { section, uploading };
+  useEffect(() => installBackGesture(() => shortcutState.current.uploading), []);
   useEffect(() => {
     function keydown(event) {
       if (event.defaultPrevented || event.isComposing || event.altKey) return;
@@ -245,6 +288,11 @@ export default function App() {
   }
   function selectForAgent(element) { addReference(element); }
   function askAgent() { window.location.hash = 'workbench'; }
+  function startImageDraft(element) {
+    const query = new URLSearchParams({ referenceImage: element.id, spaceId: element.spaceId || currentSpaceId });
+    setSourcePreview(null);
+    window.location.hash = 'workbench?' + query;
+  }
   function openSource(id) {
     if (section === 'wiki') setOpenRequest({ id });
     else setSourcePreview(id);
@@ -261,8 +309,15 @@ export default function App() {
     return () => { window.removeEventListener("jiva-open-settings", open); window.removeEventListener("jiva-close-settings", close); };
   }, []);
   const workspaceNavigation = <>
+      {!lanGuest && <button type="button" className="nav-item workspace-notifications" disabled={uploading} onClick={() => setNotificationsOpen(true)}
+        aria-label={unread.size ? `通知，${unread.size} 个未读会话` : '通知'}><Bell size={18} /><span>通知</span>
+        {unread.size > 0 && <b className="notification-count">{unread.size}</b>}
+      </button>}
       <div className="workspace-footer">
-        {!lanGuest && <button className="nav-item workspace-settings" onClick={() => { setSettingsSection("general"); setSettingsOpen(true); }}><Settings size={18} />设置</button>}
+        {!lanGuest && <div className="workspace-settings-row">
+          <button className="nav-item workspace-settings" onClick={() => { setSettingsSection("general"); setSettingsOpen(true); }}><Settings size={18} />设置</button>
+          {quotaPreferences.enabled && quotaPreferences.position === 'sidebar' && section !== 'aionui' && !settingsOpen && <QuotaRing quota={quota}/>}
+        </div>}
         <div className="workspace-footer-links">
 
           {!lanGuest && <details className="workspace-tools-more">
@@ -287,26 +342,32 @@ export default function App() {
     }}>跳到主要内容</a>
     <div className="app-layout">
     <div className={`app-workspace ${spaceSwitching ? "is-space-switching" : ""}`} data-space-switching={spaceSwitching || undefined}>
-    {visited.has("wiki") && <Activity mode={section === "wiki" ? "visible" : "hidden"}>
-      <WikiApp readOnly={readOnly} tabRequest={wikiTabRequest} onTabChange={wikiTabChanged} onBusyChange={setUploading} workspaceNavigation={workspaceNavigation} searchRequest={searchRequest}
-        onAddReference={lanGuest ? undefined : addReference} onAskAgent={lanGuest ? undefined : askAgent} externalRevision={wikiRevision} onChanged={refreshWiki} openRequest={openRequest} spaceProps={spaceProps} spaceSwitching={spaceSwitching} />
+    {visited.has("wiki") && !spacesLoaded && section === 'wiki' && <p role="status">正在载入内容空间…</p>}
+    {visited.has("wiki") && spacesLoaded && <Activity mode={section === "wiki" ? "visible" : "hidden"}>
+      <WikiApp key={currentSpaceId || 'default'} initialTab={wikiCurrentTab.current} readOnly={readOnly} tabRequest={wikiTabRequest} onTabChange={wikiTabChanged} onBusyChange={setUploading} workspaceNavigation={workspaceNavigation} searchRequest={searchRequest}
+        onAddReference={lanGuest ? undefined : addReference} onAskAgent={lanGuest ? undefined : askAgent} onStartImage={lanGuest ? undefined : startImageDraft} externalRevision={wikiRevision} onChanged={refreshWiki} openRequest={openRequest} spaceProps={spaceProps} spaceSwitching={spaceSwitching} />
     </Activity>}
-    {section === 'code-projects' && !lanGuest && <div className="wiki-shell code-project-shell"><WikiSidebar activeTab="code-projects" onChooseTab={(key) => { setWikiTabRequest({ key }); window.location.hash = 'wiki'; }} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="代码项目"><Suspense fallback={<p role="status">正在打开代码项目…</p>}><CodeProjects /></Suspense></PageErrorBoundary></div>}
-    {section === "shares" && <div className="wiki-shell"><WikiSidebar activeTab="shares" readOnly={lanGuest} onChooseTab={(key) => { setWikiTabRequest({ key }); window.location.hash = "wiki"; }} {...spaceProps}>{workspaceNavigation}</WikiSidebar><TemporaryShares local={!lanGuest} /></div>}
-    {section === 'imports' && !lanGuest && <div className="wiki-shell"><WikiSidebar activeTab="imports" onChooseTab={(key) => { setWikiTabRequest({ key }); window.location.hash = 'wiki'; }} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="磁力导入"><Suspense fallback={<p role="status">正在打开导入任务…</p>}><MagnetImports spaces={spaces} currentSpaceId={currentSpaceId} onOpen={browseSource} onChanged={refreshWiki} /></Suspense></PageErrorBoundary></div>}
-    {visited.has('workflow') && !lanGuest && <Activity mode={section === 'workflow' ? 'visible' : 'hidden'}><div className="wiki-shell"><WikiSidebar activeTab="workflow" onChooseTab={(key) => { setWikiTabRequest({ key }); window.location.hash = 'wiki'; }} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作流"><Suspense fallback={<p role="status">正在打开工作流…</p>}><WorkflowApp /></Suspense></PageErrorBoundary></div></Activity>}
-    {visited.has('workbench') && !lanGuest && <Activity mode={section === 'workbench' ? 'visible' : 'hidden'}><div className="wiki-shell workbench-shell"><WikiSidebar activeTab="workbench" onChooseTab={(key) => { setWikiTabRequest({ key }); window.location.hash = 'wiki'; }} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作台"><Suspense fallback={<p role="status">正在打开工作台…</p>}><AgentWorkbench onOpen={browseSource} /></Suspense></PageErrorBoundary></div></Activity>}
-    {visited.has('aionui') && !lanGuest && <Activity mode={section === 'aionui' ? 'visible' : 'hidden'}><div className="wiki-shell aionui-experiment-shell"><WikiSidebar activeTab="aionui" onChooseTab={(key) => { setWikiTabRequest({ key }); window.location.hash = 'wiki'; }} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="实验入口"><Suspense fallback={<p role="status">正在打开实验入口…</p>}><AionuiExperiment active={section === 'aionui'} occluded={settingsOpen || shortcutsOpen || usageOpen || organizationOpen || sourcePreview !== null} /></Suspense></PageErrorBoundary></div></Activity>}
+    {section === 'code-projects' && !lanGuest && <div className="wiki-shell code-project-shell"><WikiSidebar activeTab="code-projects" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="代码项目"><Suspense fallback={<p role="status">正在打开代码项目…</p>}><CodeProjects /></Suspense></PageErrorBoundary></div>}
+    {section === "shares" && <div className="wiki-shell"><WikiSidebar activeTab="shares" readOnly={lanGuest} onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><TemporaryShares local={!lanGuest} /></div>}
+    {section === 'imports' && !lanGuest && <div className="wiki-shell"><WikiSidebar activeTab="imports" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="磁力导入"><Suspense fallback={<p role="status">正在打开导入任务…</p>}><MagnetImports spaces={spaces} currentSpaceId={currentSpaceId} onOpen={browseSource} onChanged={refreshWiki} /></Suspense></PageErrorBoundary></div>}
+    {visited.has('workflow') && !lanGuest && <Activity mode={section === 'workflow' ? 'visible' : 'hidden'}><div className="wiki-shell"><WikiSidebar activeTab="workflow" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作流"><Suspense fallback={<p role="status">正在打开工作流…</p>}><WorkflowApp /></Suspense></PageErrorBoundary></div></Activity>}
+    {visited.has('workbench') && !lanGuest && <Activity mode={section === 'workbench' ? 'visible' : 'hidden'}><div className="wiki-shell workbench-shell"><WikiSidebar activeTab="workbench" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作台"><Suspense fallback={<p role="status">正在打开工作台…</p>}><AgentWorkbench spaceId={currentSpace?.id} onOpen={browseSource} sessionStream={sessionStream} unread={unread} /></Suspense></PageErrorBoundary></div></Activity>}
+    {visited.has('aionui') && !lanGuest && <Activity mode={section === 'aionui' ? 'visible' : 'hidden'}><div className="wiki-shell aionui-experiment-shell"><WikiSidebar activeTab="aionui" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="实验入口"><Suspense fallback={<p role="status">正在打开实验入口…</p>}><AionuiExperiment active={section === 'aionui'} occluded={settingsOpen || shortcutsOpen || usageOpen || organizationOpen || notificationsOpen || sourcePreview !== null} /></Suspense></PageErrorBoundary></div></Activity>}
     </div>
     </div>
     {!lanGuest && section !== "workbench" && section !== 'aionui' && (references.length > 0 || referenceTray.error) && <ReferenceTray elements={references} collapsed={referencesCollapsed} onCollapse={setReferencesCollapsed} busy={referenceBusy || uploading} loading={referenceTray.loading} error={referenceTray.error || referenceError} onRetry={referenceTray.error ? referenceTray.retry : undefined} startDisabled={referenceTray.loading || referenceTray.unresolved || !references.length}
       onRemove={(id) => { setReferences((current) => current.filter((element) => element.id !== id)); setReferenceError(""); referenceRequest.current = null; }} onClear={() => { setReferences([]); setReferenceError(""); referenceRequest.current = null; }}
       onOpen={openSource} onStart={startReferenceChat} />}
-    {sourcePreview !== null && <AgentSourcePreview key={sourcePreview} id={sourcePreview} onClose={() => setSourcePreview(null)} onBrowse={browseSource} onReference={(element) => { selectForAgent(element); setSourcePreview(null); }} onAddReference={(element) => { addReference(element); setSourcePreview(null); }} />}
+    {sourcePreview !== null && <AgentSourcePreview onStartImage={startImageDraft} key={sourcePreview} id={sourcePreview} onClose={() => setSourcePreview(null)} onBrowse={browseSource} onReference={(element) => { selectForAgent(element); setSourcePreview(null); }} onAddReference={(element) => { addReference(element); setSourcePreview(null); }} />}
     <LiquidGlassController enabled={liquidGlass} atmosphere={atmosphere} />
+    {notificationsOpen && <SessionNotificationList unread={unread} onClose={() => setNotificationsOpen(false)} onOpen={openResult} />}
+    {recent && !notificationsOpen && (section !== 'workbench' || Number(new URLSearchParams(location.hash.split('?')[1]).get('session')) !== recent.sessionId) &&
+      <div className="toast-region"><Toast icon={Bell} action={<button type="button" className="text-button" disabled={uploading} onClick={() => openResult(recent)}>查看结果</button>}>
+        {resultLabel(recent)} · {recent.title}
+      </Toast></div>}
     {!readOnly && <AlbumImportStatus onChanged={refreshWiki} />}
     {!lanGuest && <MagnetImportStatus hidden={section === 'imports' || settingsOpen} onChanged={refreshWiki} />}
-    {!lanGuest && quotaPreferences.enabled && <QuotaFloat quota={quota} position={quotaPreferences.position} hidden={section==='aionui' || settingsOpen} />}
+    {!lanGuest && quotaPreferences.enabled && quotaPreferences.position !== 'sidebar' && <QuotaFloat quota={quota} position={quotaPreferences.position} hidden={section==='aionui' || settingsOpen} />}
     {settingsOpen && !lanGuest && <SettingsDialog key={settingsSection} initialSection={settingsSection} theme={theme} onThemeChange={setTheme} atmosphere={atmosphere} onAtmosphereChange={setAtmosphere} liquidGlass={liquidGlass} onLiquidGlassChange={setLiquidGlass} cardTagDisplay={cardTagDisplay} onCardTagDisplayChange={setCardTagDisplay} onChanged={refreshWiki} onClose={() => setSettingsOpen(false)} />}
     {shortcutsOpen && <KeyboardShortcuts onClose={() => setShortcutsOpen(false)} />}
     {usageOpen && !lanGuest && <TokenUsagePanel onClose={() => setUsageOpen(false)} />}

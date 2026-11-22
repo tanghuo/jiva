@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { request } from "./api.js";
 
 // Keep loaded cards mounted when opening details and refresh the loaded range after edits.
-export default function useWikiList(path, revision, delay, active) {
+export default function useWikiList(path, revision, delay, active, restorePage = 1) {
   const key = `${path}:${revision}`;
   const cache = useMemo(() => new Map(), [revision]);
   const session = useRef(null);
@@ -11,7 +11,8 @@ export default function useWikiList(path, revision, delay, active) {
   useEffect(() => {
     const previous = session.current;
     const retained = previous?.path === path ? previous.data : cache.get(path) || null;
-    const targetPage = retained?.pagination.page || 1;
+    // A tab can still have a reading position after its cards leave the bounded cache.
+    const targetPage = retained?.pagination.page || restorePage;
     const controller = new AbortController();
     const current = { path, data: retained, loading: Boolean(path), error: "" };
     session.current = current;
@@ -68,7 +69,7 @@ export default function useWikiList(path, revision, delay, active) {
     publish();
     const timer = path ? setTimeout(() => load(true), delay) : null;
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [path, key, delay, cache]);
+  }, [path, key, delay, cache, restorePage]);
   const visible = state.key === key ? state : { data: session.current?.path === path ? session.current.data : cache.get(path) || null, loading: Boolean(path), error: "" };
   const hasMore = Boolean(visible.data && visible.data.pagination.page < visible.data.pagination.pageCount);
   useEffect(() => {

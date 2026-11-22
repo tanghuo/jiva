@@ -97,7 +97,7 @@ test("marker editor retains failed and invalid drafts on mobile and hidden playb
   await editor.getByText("结束时间须晚于开始时间，且不超过 7 天", { exact: true }).waitFor();
   assert.equal((await api(`elements/${video.id}/markers`)).pagination.total, 0);
   await editor.getByLabel("标注结束时间", { exact: true }).fill("");
-  const route = `**/api/elements/${video.id}/markers`;
+  const route = new RegExp(`/api/elements/${video.id}/markers(?:\\?|$)`);
   await page.route(route, (request) => request.request().method() === "POST" ? request.fulfill({ status: 503, contentType: "application/json", body: '{"error":"保存暂时失败"}' }) : request.continue());
   await editor.getByRole("button", { name: "保存标注", exact: true }).click();
   await editor.getByText("保存暂时失败", { exact: true }).waitFor();

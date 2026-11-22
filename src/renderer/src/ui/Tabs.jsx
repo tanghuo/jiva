@@ -11,7 +11,7 @@ export function Tabs({ items, value, onChange, label, end, className = "" }) {
 
 export function Segmented({ items, value, onChange, label, disabled, className = "" }) {
   return <div className={`ui-segmented ${className}`.trim()} role="group" aria-label={label}>
-    {items.map(({ value: key, label: text, icon: Icon, title, ariaLabel }) => <button key={key} type="button" aria-pressed={value === key} disabled={disabled}
+    {items.map(({ value: key, label: text, icon: Icon, title, ariaLabel, disabled: itemDisabled }) => <button key={key} type="button" aria-pressed={value === key} disabled={disabled || itemDisabled}
       title={title} aria-label={ariaLabel} onClick={() => onChange(key)}>{Icon && <Icon size={14} aria-hidden="true" />}{text && <span>{text}</span>}</button>)}
   </div>;
 }

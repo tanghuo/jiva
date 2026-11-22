@@ -226,7 +226,7 @@ test("selecting an evidence frame exits text search even when choosing the same 
     await frameSearch;
     await similar.getByAltText("当前查询的证据画面", { exact: true }).waitFor();
     assert.equal(await similar.getByLabel("用文字搜索画面", { exact: true }).inputValue(), "");
-    assert.deepEqual(state.searches.at(-1), { elementId: String(video.id), frameId: "frame-1" });
+    assert.deepEqual(state.searches.at(-1), { elementId: String(video.id), frameId: "frame-1", spaceId: String(video.spaceId) });
   }
   assert.equal(state.searches.filter((query) => query.frameId === "frame-1").length, 2);
 });

@@ -234,7 +234,7 @@ test("organization history previews images, retains unavailable sources and page
       summary: `第 ${index + 1} 份内容的整理摘要`, queries: [], tagAdds: [{ name: "资料", evidence: { kind: index === 11 ? "visual" : "text", elementId: source.id, quote: index === 11 ? "" : source.body, reason: "保留的整理依据" } }], relationAdds: [],
     } });
   }
-  await page.route(`**/api/elements/${unavailable}`, (route) => route.fulfill({ status: 404, json: { error: "内容不可用" } }));
+  await page.route(new RegExp(`/api/elements/${unavailable}(?:\\?|$)`), (route) => route.fulfill({ status: 404, json: { error: "内容不可用" } }));
   await page.locator("details.workspace-tools-more").evaluate((el) => { el.open = true; });
   await page.getByRole("button", { name: "整理历史", exact: true }).click();
   const preview = history.locator(".organization-result").filter({ hasText: "history-preview.png" });

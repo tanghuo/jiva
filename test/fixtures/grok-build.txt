@@ -20,14 +20,20 @@ else {
   emit({ type: 'tool_call', toolName: tool, toolCallId: 'image-1', rawInput: input, status: 'pending' });
   if (input.prompt === 'hang') setInterval(() => {}, 1000);
   else if (input.prompt === 'failed') emit({ type: 'tool_call_update', toolCallId: 'image-1', status: 'failed' });
+  else if (input.prompt === 'moderated') {
+    emit({ type: 'tool_call_update', toolCallId: 'image-1', status: 'failed', rawOutput: { error: 'tool_execution_failed',
+      message: 'Image edit failed with HTTP 400 Bad Request: {"code":"imagine:content-moderated","error":"Generated image rejected by content moderation."}' } });
+    process.exitCode = 1;
+  }
   else {
-    const directory = path.join(process.env.GROK_HOME, 'sessions', 'workspace', input.prompt === 'wrong-session' ? 'other-session' : sessionId, 'images');
+    const video = tool === 'image_to_video';
+    const directory = path.join(process.env.GROK_HOME, 'sessions', 'workspace', input.prompt === 'wrong-session' ? 'other-session' : sessionId, video ? 'videos' : 'images');
     await mkdir(directory, { recursive: true });
-    const file = path.join(directory, '1.png');
-    await writeFile(file, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
-    const result = { type: 'tool_call_update', toolCallId: 'image-1', status: 'completed', rawOutput: { type: tool === 'image_gen' ? 'ImageGen' : 'ImageEdit', path: file } };
+    const file = path.join(directory, video ? '1.mp4' : '1.png');
+    await writeFile(file, video ? await readFile(new URL('./sample.mp4', import.meta.url)) : Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    const result = { type: 'tool_call_update', toolCallId: 'image-1', status: 'completed', rawOutput: { type: video ? 'ImageToVideo' : tool === 'image_gen' ? 'ImageGen' : 'ImageEdit', path: file } };
     emit(result);
     if (input.prompt === 'duplicate') emit(result);
   }
-  if (input.prompt !== 'hang') emit({ type: 'end', sessionId, stopReason: 'end_turn', usage: { total_tokens: 12 } });
+  if (input.prompt !== 'hang' && input.prompt !== 'interrupt-after-output') emit({ type: 'end', sessionId, stopReason: 'end_turn', usage: { total_tokens: 12 } });
 }

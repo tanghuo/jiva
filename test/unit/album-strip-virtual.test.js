@@ -62,4 +62,5 @@ test("scroll helpers seek and read index", () => {
   const offsets = buildStripOffsets(10, () => 100);
   assert.equal(scrollTopForIndex(offsets, 3), offsets[3]);
   assert.equal(stripIndexFromScroll(offsets, offsets[3], 100), 3);
+  assert.equal(stripIndexFromScroll(offsets, offsets[3], 1000), 3);
 });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { sessionStates, turnStates, approvalStates, agentError } from '../../shared/domain/agentWorkbench/contracts.js';
+import { searchWorkbenchSessions } from './workbenchSessionSearch.js';
+import { sessionStates, turnStates, approvalStates, agentError, usesImageTask } from '../../shared/domain/agentWorkbench/contracts.js';
 
 export const agentHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const parse = value => JSON.parse(value || '{}');
@@ -26,15 +27,16 @@ export function createAgentWorkbenchRepository(db) {
       throw error;
     }
   }
-  function notifySession(id) {
+  function notifySession(id, unreadChanged = false) {
     const emit = () => {
       let value;
       try { value = session(id); } catch { return; }
       for (const listener of [...listeners]) {
-        try { listener(value); } catch {}
+        try { listener(value, unreadChanged); } catch {}
       }
     };
     if (pendingNotes) pendingNotes.push(emit);
+    else if (db.isTransaction) queueMicrotask(emit);
     else emit();
   }
   function requireRow(table, id) {
@@ -71,6 +73,22 @@ export function createAgentWorkbenchRepository(db) {
       });
     },
     workspace, session, turn, approval,
+    unreadResults(sessionId) {
+      const query = `SELECT u.session_id AS sessionId, u.seq, e.turn_id AS turnId, e.created_at AS createdAt,
+        json_extract(e.data, '$.state') AS state, json_extract(s.data, '$.title') AS title,
+        json_extract(s.data, '$.imageConversation') AS imageConversation
+        FROM agent_session_unread u JOIN agent_events e ON e.session_id=u.session_id AND e.seq=u.seq
+        JOIN agent_sessions s ON s.id=u.session_id`;
+      return sessionId === undefined ? db.prepare(query + ' ORDER BY e.created_at DESC, u.session_id DESC').all()
+        : db.prepare(query + ' WHERE u.session_id=?').all(sessionId);
+    },
+    markResultRead(id, seq) {
+      if (!Number.isSafeInteger(seq) || seq < 1) throw agentError('INVALID_CURSOR', '未读结果序号无效');
+      const { changes } = db.prepare('DELETE FROM agent_session_unread WHERE session_id=? AND seq=?').run(id, seq);
+      if (changes) notifySession(id, true);
+      return { read: changes > 0 };
+    },
+    searchSessions: (query, before) => searchWorkbenchSessions(db, query, before),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     createWorkspace(value) {
       const now = Date.now();
@@ -89,7 +107,12 @@ export function createAgentWorkbenchRepository(db) {
         const id = Number(result.lastInsertRowid); append(id, null, 0, 'session.created', { engine: value.engine }); return session(id);
       });
     },
-    list: () => db.prepare('SELECT id FROM agent_sessions ORDER BY id DESC LIMIT 200').all().map(row => session(row.id)),
+    list: () => db.prepare(`SELECT s.id FROM agent_sessions s
+      WHERE json_extract(s.data, '$.imageConversation') IS NOT 1
+        OR EXISTS (SELECT 1 FROM agent_turns t WHERE t.session_id=s.id)
+        OR EXISTS (SELECT 1 FROM agent_drafts d WHERE d.session_id=s.id AND (TRIM(d.text) != '' OR d.attachments != '[]'))
+        OR EXISTS (SELECT 1 FROM agent_artifact_refs a WHERE a.session_id=s.id)
+      ORDER BY s.id DESC LIMIT 200`).all().map(row => session(row.id)),
     updateSessionModel(id, model, effort) {
       return atomic(() => {
         const s = session(id);
@@ -125,27 +148,37 @@ export function createAgentWorkbenchRepository(db) {
       const s = session(id);
       return { session: s, workspace: workspace(s.workspaceId), turns: db.prepare('SELECT id FROM agent_turns WHERE session_id=? ORDER BY id').all(id).map(row => turn(row.id)), approvals: db.prepare('SELECT id FROM agent_approvals WHERE session_id=? AND state=0 ORDER BY id').all(id).map(row => approval(row.id)) };
     },
-    queueTurn(sessionId, key, input) {
+    queueTurn(sessionId, key, input, onCreate) {
       return atomic(() => {
-        const s = session(sessionId), hash = agentHash(input);
-        const previous = db.prepare('SELECT id,input_hash FROM agent_turns WHERE session_id=? AND request_key=?').get(sessionId, key);
+        const s = session(sessionId);
+        const previous = db.prepare('SELECT id,input,input_hash FROM agent_turns WHERE session_id=? AND request_key=?').get(sessionId, key);
+        if (s.data.imageConversation && usesImageTask(s.engine) && input.artifactIds === undefined) {
+          const draft = db.prepare('SELECT attachments FROM agent_drafts WHERE session_id=?').get(sessionId);
+          input = { ...input, artifactIds: previous ? parse(previous.input).artifactIds : JSON.parse(draft?.attachments || '[]') };
+        }
+        const hash = agentHash(input);
         if (previous) { if (previous.input_hash !== hash) throw conflict('同一请求标识对应不同输入'); return { ...turn(previous.id), reused: true }; }
         if (s.state === 'archived' || db.prepare('SELECT 1 FROM agent_turns WHERE session_id=? AND state IN(0,1,2,3)').get(sessionId)) throw conflict('此会话已有运行轮次或已归档');
         const result = db.prepare('INSERT INTO agent_turns(session_id,request_key,input_hash,input,created_at) VALUES(?,?,?,?,?)').run(sessionId, key, hash, JSON.stringify(input), Date.now());
         const id = Number(result.lastInsertRowid);
-        db.prepare("UPDATE agent_drafts SET text='',attachments='[]',request_key=NULL,revision=revision+1 WHERE session_id=? AND request_key=? AND text=? AND attachments=?").run(sessionId, key, input.text, JSON.stringify(input.artifactIds || []));
+        db.prepare("UPDATE agent_drafts SET text='',attachments='[]',request_key=NULL,fresh_image_context=0,revision=revision+1 WHERE session_id=? AND request_key=? AND text=? AND attachments=? AND fresh_image_context=?").run(sessionId, key, input.text, JSON.stringify(input.artifactIds || []), Number(input.freshImageContext === true));
+        if (s.data.imageConversation && s.data.title === '生图对话' && !db.prepare('SELECT 1 FROM agent_turns WHERE session_id=? AND id<>? LIMIT 1').get(sessionId, id)) {
+          const title = input.text.trim().split(/\r?\n/, 1)[0].slice(0, 60);
+          db.prepare('UPDATE agent_sessions SET data=? WHERE id=?').run(JSON.stringify({ ...s.data, title }), sessionId);
+        }
         db.prepare('UPDATE agent_sessions SET state=1,revision=revision+1 WHERE id=?').run(sessionId);
         append(sessionId, id, s.generation, 'turn.queued', { turnId: id });
+        onCreate?.(turn(id));
         notifySession(sessionId);
         return turn(id);
       });
     },
-    startTurn(id) {
+    startTurn(id, data = {}) {
       return atomic(() => {
         const t = turn(id); if (t.state !== 'queued') throw conflict('轮次不在队列中');
         const s = session(t.sessionId), generation = s.generation + 1;
         db.prepare('UPDATE agent_sessions SET generation=?,state=1 WHERE id=?').run(generation, s.id);
-        db.prepare('UPDATE agent_turns SET state=1,generation=? WHERE id=?').run(generation, id);
+        db.prepare('UPDATE agent_turns SET state=1,generation=?,data=? WHERE id=?').run(generation, JSON.stringify(data), id);
         append(s.id, id, generation, 'turn.started', {}); return turn(id);
       });
     },
@@ -194,15 +227,38 @@ export function createAgentWorkbenchRepository(db) {
         const result = approval(id); append(a.sessionId, a.turnId, a.generation, 'approval.resolved', result); return result;
       });
     },
+    syncImageTask(task) {
+      const t = turn(task.turnId);
+      if (t.data.imageTaskId !== task.id) throw conflict('图片任务与轮次不匹配');
+      if (task.state === 'running') return this.delivery(t.id, t.generation, 'attempted');
+      const state = task.state === 'succeeded' ? 'completed' : task.state;
+      if (!['completed', 'failed', 'cancelled', 'unknown'].includes(state) || state === t.state) return;
+      if (state === 'completed') db.prepare("UPDATE agent_turns SET delivery='acknowledged' WHERE id=?").run(t.id);
+      const latest = session(t.sessionId).generation === t.generation;
+      if (latest) {
+        const attachments = state === 'completed' ? task.data.artifactIds : t.input.artifactIds;
+        // Preserve a draft that the user already edited in another window.
+        db.prepare(`INSERT INTO agent_drafts(session_id,attachments) VALUES(?,?)
+          ON CONFLICT(session_id) DO UPDATE SET attachments=excluded.attachments,revision=revision+1
+          WHERE request_key IS NULL`).run(t.sessionId, JSON.stringify(attachments || []));
+      }
+      return this.finish(t.id, state, { imageTaskId: task.id, ...(state !== 'completed' && task.data.error && { error: task.data.error }) });
+    },
     finish(id, state, data = {}) {
       if (!['completed', 'failed', 'cancelled', 'unknown'].includes(state)) throw new Error('Invalid final turn state');
       return atomic(() => {
-        const t = turn(id); if (!['queued', 'running', 'awaiting_approval', 'cancelling'].includes(t.state)) return t;
+        const t = turn(id);
+        const resolved = t.state === 'unknown' && ['completed', 'failed'].includes(state) && t.data.imageTaskId && t.data.imageTaskId === data.imageTaskId;
+        if (!resolved && !['queued', 'running', 'awaiting_approval', 'cancelling'].includes(t.state)) return t;
         db.prepare('UPDATE agent_approvals SET state=3,decision=\'reject\' WHERE turn_id=? AND state=0').run(id);
         db.prepare('UPDATE agent_turns SET state=?,data=?,finished_at=? WHERE id=?').run(turnStates.indexOf(state), JSON.stringify(data), Date.now(), id);
-        db.prepare('UPDATE agent_sessions SET state=?,revision=revision+1 WHERE id=?').run(state === 'unknown' ? 2 : 0, t.sessionId);
-        append(t.sessionId, id, t.generation, 'turn.finished', { state, ...data });
-        notifySession(t.sessionId);
+        const owner = session(t.sessionId);
+        if (!resolved || owner.generation === t.generation) db.prepare('UPDATE agent_sessions SET state=?,revision=revision+1 WHERE id=?').run(state === 'unknown' ? 2 : 0, t.sessionId);
+        const event = append(t.sessionId, id, t.generation, 'turn.finished', { state, ...data });
+        const unreadChanged = owner.purpose === 'interactive' && state !== 'cancelled';
+        if (unreadChanged) db.prepare(`INSERT INTO agent_session_unread(session_id,seq) VALUES(?,?)
+          ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq`).run(owner.id, event.seq);
+        notifySession(owner.id, unreadChanged);
         return turn(id);
       });
     },

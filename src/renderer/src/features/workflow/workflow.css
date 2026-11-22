@@ -111,7 +111,7 @@ html:has(.workflow-app[data-preparing]){background:var(--workflow-bg)}
 .workflow-advanced[open]{display:grid;gap: var(--sp-3)}
 
 .workflow-content-field{display:grid;gap: var(--sp-2);min-width:0}.workflow-content-images{display:flex;gap: var(--sp-2);flex-wrap:wrap}.workflow-content-images>div{display:grid;gap: var(--sp-1);border:1px solid var(--line);border-radius: var(--r-sm);padding: var(--sp-2)}.workflow-content-images img{width:90px;height:75px;object-fit:contain}.workflow-node-excerpt{font-size: var(--fs-caption);line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:66px;overflow:hidden;margin: var(--sp-2) 0 0}.workflow-content-field>button{justify-self:start}
-.workflow-text-toolbar{display:flex;align-items:center;justify-content:space-between;gap: var(--sp-2);flex-wrap:wrap}.workflow-text-toolbar>select{font-size: var(--fs-caption);padding: var(--sp-1);width:142px;min-height:30px;max-width:calc(100% - 40px)}
+.workflow-text-toolbar{display:flex;align-items:center;justify-content:space-between;gap: var(--sp-2);flex-wrap:wrap}.workflow-text-toolbar>select{font-size: var(--fs-caption);padding: var(--sp-1);width:142px;min-height:var(--h-sm);max-width:calc(100% - 40px)}
 .workflow-text-composer{min-width:0;display:grid;gap: var(--sp-2)}.workflow-text-composer>textarea{line-height:1.6;min-height:120px}.workflow-text-composer.has-references{padding: var(--sp-2);border:1px solid var(--line);border-radius: var(--r-md);background:var(--bg)}.workflow-text-composer.has-references>textarea{min-height:54px;border-color:transparent;background:transparent}.workflow-text-composer.has-references>textarea:focus{border-color:var(--accent);background:var(--panel)}.workflow-text-variable{display:flex;align-items:center;gap: var(--sp-1);min-width:0;border:1px solid var(--accent);border-radius: var(--r-sm);background:var(--panel);padding-left: var(--sp-2)}.workflow-text-variable>select{flex:1;width:0;min-width:0;min-height:var(--h-md);border:0;background:transparent;font-size: var(--fs-caption)}.workflow-text-variable>button{border:0;border-left:1px solid var(--line);border-radius:0;padding: var(--sp-1) var(--sp-2);background:transparent;font-size: var(--fs-section)}.workflow-outputs>div>span{display:grid;gap: var(--sp-1);min-width:0}.workflow-outputs>div>span>code{font-size: var(--fs-caption);opacity:.65}.workflow-field-error{color:var(--bad)}.workflow-app [aria-invalid=true]{border-color:var(--bad)}
 
 
@@ -530,7 +530,7 @@ html:has(.workflow-app[data-preparing]){background:var(--workflow-bg)}
 .workflow-model-progress{padding:0 20px 16px;min-width:0;overflow-wrap:anywhere}
 .workflow-model-progress p{font-size:var(--fs-caption);color:var(--muted)}
 .workflow-model-preview{max-height:280px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
-.workflow-run-main .workflow-content-images>div>button:not(.workflow-artifact-preview){padding:4px 8px;min-height:30px;font-size:var(--fs-caption)}
+.workflow-run-main .workflow-content-images>div>button:not(.workflow-artifact-preview){padding:4px 8px;min-height:var(--h-sm);font-size:var(--fs-caption)}
 @container(min-width:860px){
   .workflow-run-main .workflow-run-results{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1px;row-gap:0}
   .workflow-run-main .workflow-result-row{grid-row-end:span var(--workflow-row-span,1)}

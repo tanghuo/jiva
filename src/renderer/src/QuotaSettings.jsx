@@ -3,7 +3,16 @@ import { request } from './api.js';
 import useQuota from './useQuota.js';
 import { useQuotaPreferences,setQuotaPreferences } from './quotaPreferences.js';
 import { QuotaSource } from './QuotaFloat.jsx';
-export function QuotaAppearanceSettings(){const prefs=useQuotaPreferences();return <fieldset className="quota-settings"><legend>账号额度浮动条</legend><label><input type="checkbox" checked={prefs.enabled} onChange={e=>setQuotaPreferences({enabled:e.target.checked})}/>显示额度浮动条</label><label>显示位置<select aria-label="显示位置" value={prefs.position} onChange={e=>setQuotaPreferences({position:e.target.value})}><option value="left">左下</option><option value="right">右下</option></select></label><p className="wiki-muted">也可以直接拖动浮动条，位置会自动保存。</p>{prefs.point&&<button type="button" onClick={()=>setQuotaPreferences({point:null})}>重置浮动条位置</button>}</fieldset>;}
+export function QuotaAppearanceSettings(){
+  const prefs=useQuotaPreferences();
+  return <fieldset className="quota-settings"><legend>账号额度</legend>
+    <label><input type="checkbox" checked={prefs.enabled} onChange={e=>setQuotaPreferences({enabled:e.target.checked})}/>显示额度指示器</label>
+    <label>显示位置<select aria-label="显示位置" value={prefs.position} onChange={e=>setQuotaPreferences({position:e.target.value})}>
+      <option value="sidebar">侧栏圆环</option><option value="left">左下浮动条</option><option value="right">右下浮动条</option>
+    </select></label>
+    {prefs.position !== 'sidebar' && prefs.point && <button type="button" onClick={()=>setQuotaPreferences({point:null})}>重置浮动条位置</button>}
+  </fieldset>;
+}
 export function QuotaSourceSettings(){
   const quota=useQuota(true,{collect:false}),[error,setError]=useState('');
   async function enabled(source,value){try{await request('/api/quota/config',{method:'PUT',body:JSON.stringify({sourceId:source.sourceId,enabled:value})});setError('');}catch(e){setError(e.message);}}

@@ -52,6 +52,10 @@ export async function gitCommit(root, hash) {
   const names = (await projectGit(root, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-m', '-z', hash])).split('\0').filter(Boolean);
   return { hash, message, files: [...new Set(names)] };
 }
+export async function gitHistory(root, files) {
+  const output = await projectGit(root, ['log', '--no-show-signature', '--all', '--topo-order', '-n', '160', '--format=%H', '--', ...files.map(file => `:(literal)${file}`)]);
+  return { hashes: output.trim().split('\n').filter(Boolean) };
+}
 export async function gitDiff(root, { hash, file, area }) {
   if (typeof file !== 'string' || !file || file.length > 1000 || file.startsWith('/') || file.includes('\\') || file.split('/').includes('..') || file.includes('\0')) throw gitError('无效的文件路径');
   const options = ['--no-ext-diff', '--no-textconv', '--no-renames', '--unified=3'];

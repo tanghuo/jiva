@@ -53,8 +53,13 @@ test("album strip keeps images in view when seeking before load and resizing", {
   browser = await chromium.launch({ executablePath: browserPath, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await stubWorkbenchModels(page);
-  await page.addInitScript(() => localStorage.setItem("wikiAlbumView", "strip"));
-  await page.route(`**/api/albums/${album.id}`, (route) => route.fulfill({ json: { album, items } }));
+  let refreshGate = null;
+  let releaseRefresh;
+  t.after(() => releaseRefresh?.());
+  await page.route(`**/api/albums/${album.id}`, async (route) => {
+    if (refreshGate) await refreshGate;
+    await route.fulfill({ json: { album, items } });
+  });
   await page.route(/\/api\/elements\/1\d{3}\/thumbnail/, async (route) => {
     await imagesReady;
     const id = Number(new URL(route.request().url()).pathname.split("/")[3]);
@@ -62,6 +67,7 @@ test("album strip keeps images in view when seeking before load and resizing", {
     await route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="${height}"><rect width="1200" height="${height}" fill="#405f8f"/></svg>` });
   });
   await page.goto(`${app.url}#wiki`);
+  await page.locator(".wiki-sidebar").getByRole("button", { name: "图集", exact: true }).click();
   await page.locator(`article[data-element-id="${album.id}"] .wiki-card-open`).click();
   const waitForFullReadingArea = () => page.waitForFunction(() => {
     const stage = document.querySelector(".wiki-album-strip-scroller");
@@ -79,6 +85,15 @@ test("album strip keeps images in view when seeking before load and resizing", {
     }));
     throw new Error(`${error.message}: ${JSON.stringify(geometry)}`);
   });
+  await waitForFullReadingArea();
+  assert.equal(await page.getByRole("button", { name: "竖向长条", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.ok((await page.locator(".wiki-album-header").boundingBox()).height < 64, "Desktop album controls fit in one compact row");
+  const info = page.getByRole("button", { name: "图集信息", exact: true });
+  await info.click();
+  await page.locator("#album-info").waitFor();
+  await waitForFullReadingArea();
+  await info.click();
+  await page.locator("#album-info").waitFor({ state: "detached" });
   await waitForFullReadingArea();
   const scrub = page.getByRole("slider", { name: "图集进度", exact: true });
   await scrub.focus();
@@ -220,6 +235,90 @@ test("album strip keeps images in view when seeking before load and resizing", {
   await page.waitForTimeout(100);
   assert.equal(await minimap.evaluate(node => node.scrollTop), stoppedTop);
   await waitForVisibleImage();
+  const globalProgress = page.getByRole("slider", { name: "图集全局进度", exact: true });
+  await globalProgress.fill("100");
+  await page.waitForFunction(() => document.querySelector('[aria-label="图集进度"]').getAttribute("aria-valuenow") === "101");
+  const progressRect = await globalProgress.boundingBox();
+  const navAfterProgress = await minimap.boundingBox();
+  assert.ok(navAfterProgress.x + navAfterProgress.width < progressRect.x, "Global progress sits beside the retained minimap");
+  await page.mouse.move(progressRect.x + progressRect.width / 2, progressRect.y + progressRect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(progressRect.x + progressRect.width / 2, progressRect.y + progressRect.height / 4, { steps: 5 });
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const draggedValue = Number(await globalProgress.inputValue());
+  assert.ok(draggedValue > 40 && draggedValue < 65, `Vertical progress drag maps top to start: ${draggedValue}`);
+  await globalProgress.hover();
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(value => {
+    const current = Number(document.querySelector('[aria-label="图集全局进度"]').value);
+    // A taller reading area may also include the following short image at its
+    // reading anchor; it must still advance by at most that one extra image.
+    return current >= value + 1 && current <= value + 2;
+  }, draggedValue);
+  // Saving pasted content refreshes the library while this album remains open.
+  // Hold the response to verify there is no loading-page flash or DOM teardown.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const scrollBeforePaste = await readingArea.evaluate(node => {
+    window.albumStageBeforePaste = node;
+    return node.scrollTop;
+  });
+  const indexBeforePaste = await globalProgress.inputValue();
+  refreshGate = new Promise(resolve => { releaseRefresh = resolve; });
+  const { default: sharp } = await import("sharp");
+  const pastedImage = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#405f8f" } }).png().toBuffer();
+  await page.evaluate(bytes => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(bytes)], "pasted-regression.png", { type: "image/png" }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+  }, [...pastedImage]);
+  const composer = page.getByRole("dialog", { name: "添加内容", exact: true });
+  await composer.waitFor();
+  const refreshed = page.waitForRequest(request => new URL(request.url()).pathname === `/api/albums/${album.id}`);
+  await composer.getByRole("button", { name: "保存", exact: true }).click();
+  await refreshed;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.albumStageBeforePaste.isConnected), true, "Album stays mounted during refresh");
+  assert.equal(await readingArea.evaluate(node => node.scrollTop), scrollBeforePaste);
+  const responseReady = page.waitForResponse(response => new URL(response.url()).pathname === `/api/albums/${album.id}`);
+  releaseRefresh();
+  refreshGate = null;
+  await responseReady;
+  await composer.waitFor({ state: "detached" });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.albumStageBeforePaste.isConnected), true);
+  assert.equal(await globalProgress.inputValue(), indexBeforePaste);
+  assert.equal(await readingArea.evaluate(node => node.scrollTop), scrollBeforePaste);
+  // Returning from another category must restore the open album and its
+  // reading anchor and settings without opening its card again.
+  await page.locator(".wiki-sidebar").getByRole("button", { name: "文字", exact: true }).click();
+  await readingArea.waitFor({ state: "detached" });
+  await page.locator(".wiki-sidebar").getByRole("button", { name: "图集", exact: true }).click();
+  await readingArea.waitFor();
+  await page.waitForFunction(top => Math.abs(document.querySelector(".wiki-album-strip-scroller").scrollTop - top) < 2, scrollBeforePaste);
+  assert.equal(await globalProgress.inputValue(), indexBeforePaste);
+  assert.equal(await page.getByRole("slider", { name: "长条图片宽度", exact: true }).inputValue(), "720");
+  // Returning to a category restores its open album without clicking its card.
+  // Repeat the round trip so a restored page must also save its next snapshot.
+  for (let trip = 0; trip < 2; trip++) {
+    await page.locator(".wiki-sidebar").getByRole("button", { name: "全部内容", exact: true }).click();
+    await readingArea.waitFor({ state: "detached" });
+    await page.locator(`article[data-element-id="${album.id}"] .wiki-card-open`).waitFor();
+    await page.locator(".wiki-sidebar").getByRole("button", { name: "图集", exact: true }).click();
+    await readingArea.waitFor({ state: "visible" });
+    await page.waitForFunction(top => Math.abs(document.querySelector(".wiki-album-strip-scroller").scrollTop - top) < 2, scrollBeforePaste);
+    assert.equal(await globalProgress.inputValue(), indexBeforePaste);
+    assert.equal(await page.getByRole("slider", { name: "长条图片宽度", exact: true }).inputValue(), "720");
+  }
+  await page.getByRole("button", { name: "返回库", exact: true }).click();
+  await readingArea.waitFor({ state: "detached" });
+  await page.locator(`article[data-element-id="${album.id}"] .wiki-card-open`).click();
+  await page.waitForFunction(top => Math.abs(document.querySelector(".wiki-album-strip-scroller")?.scrollTop - top) < 2, scrollBeforePaste);
+  await page.locator('.wiki-sidebar a[href="#imports"]').click();
+  await page.getByRole("heading", { name: "磁力导入图集", exact: true }).waitFor();
+  await page.locator(".wiki-sidebar").getByRole("button", { name: "图集", exact: true }).click();
+  await readingArea.waitFor({ state: "visible" });
+  await page.waitForFunction(top => Math.abs(document.querySelector(".wiki-album-strip-scroller").scrollTop - top) < 2, scrollBeforePaste);
   if (process.env.ALBUM_MINIMAP_SCREENSHOT) await page.screenshot({ path: process.env.ALBUM_MINIMAP_SCREENSHOT });
 });
 
@@ -251,6 +350,7 @@ test("album grid keeps rectangular images and viewer preserves browsing context"
   });
   await page.goto(`${app.url}#wiki`);
   await page.locator(`article[data-element-id="${album.id}"] .wiki-card-open`).click();
+  await page.getByRole("button", { name: "方格", exact: true }).click();
   const density = page.getByRole("slider", { name: "缩略图大小" });
   const firstTile = page.getByRole("button", { name: "浏览第 1 张", exact: true });
   const initialWidth = (await firstTile.boundingBox()).width;
@@ -378,8 +478,14 @@ test("album grid keeps rectangular images and viewer preserves browsing context"
   await filmstrip.hover();
   await page.mouse.wheel(0, 160);
   await page.waitForFunction(() => document.querySelector(".wiki-album-filmstrip").scrollLeft > 0);
-  await page.keyboard.press("Escape");
+  const photo = await viewer.locator(".yarl__slide_current img").boundingBox();
+  const x = photo.x + photo.width / 2, y = photo.y + photo.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.move(x - 100, y, { steps: 5 });
+  await page.mouse.up({ button: "right" });
   await viewer.waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("menu").count(), 0);
   assert.equal(await tile.evaluate((element) => document.activeElement === element), true);
   assert.equal(await page.evaluate(() => window.scrollY), scrollBefore);
   await page.getByRole("button", { name: "竖向长条", exact: true }).click();
@@ -526,7 +632,7 @@ test("album overview exposes 方格|长条 only and keeps toggle outside manage 
   assert.doesNotMatch(page, />齐行</);
   assert.doesNotMatch(page, /layout === "wall"|changeLayout\("wall"\)|packAlbumWall|wiki-album-wall/);
   const manageStart = page.indexOf("wiki-album-manage-bar");
-  const manageEnd = page.indexOf("wiki-album-toolbar");
+  const manageEnd = page.indexOf("{(error || resource.error)", manageStart);
   assert.ok(manageStart > 0 && manageEnd > manageStart);
   const manageChunk = page.slice(manageStart, manageEnd);
   assert.doesNotMatch(manageChunk, /wiki-album-view-toggle|方格|长条/);

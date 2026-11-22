@@ -56,6 +56,7 @@ test("Grok editing validates references and preserves single-image aspect ratio"
 
 test("Grok rejects malformed, failed, duplicate and foreign-session results without retry", async (t) => {
   const f = await fixture(t);
+  await assert.rejects(f.generate({ prompt: 'moderated' }), { code: 'GROK_CONTENT_MODERATED', unknown: false, message: 'Grok 内容审核未通过，本轮未返回图片。' });
   for (const [prompt, message] of [["malformed", /无效事件/], ["failed", /图片工具执行失败/], ["duplicate", /重复图片/], ["wrong-session", /不属于本次会话/]]) {
     await assert.rejects(f.generate({ prompt }), message);
   }

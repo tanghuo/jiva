@@ -4,6 +4,7 @@ import { createCodexReasoningEvents } from './codexReasoningEvents.js';
 import { startCodexAppServer } from '../executors/codexAppServer.js';
 import { acquireExternalResource } from '../executors/resourceGate.js';
 import { approvalMode } from '../../shared/domain/agentWorkbench/approvalPolicy.js';
+import { codexImageResult, imageConversationInput, imageConversationInstructions } from './codexWorkbenchImages.js';
 
 export function codexTurnPolicy(mode = 'ask') {
   const selected = approvalMode(mode, 'codex-cli');
@@ -19,14 +20,22 @@ const bounded = value => {
   while (bytes.length && (bytes[0] & 0xc0) === 0x80) bytes = bytes.subarray(1);
   return bytes.toString('utf8');
 };
-function checkVersion(client) { if (!/\/0\.159\.0\b/.test(client.version)) throw new Error('此 Codex 版本未通过工作台验证，需要 0.159.0'); }
+function checkVersion(client, imageConversation = false) {
+  if (/\/0\.159\.0\b/.test(client.version) || imageConversation && /\/0\.171\.0-alpha\.13(?:\s|$)/.test(client.version)) return;
+  throw new Error(imageConversation ? '此 Codex 版本未通过生图会话验证，需要 0.159.0 或 0.171.0-alpha.13' : '此 Codex 版本未通过工作台验证，需要 0.159.0');
+}
 function authMessage(error) { if (error?.code === 'AUTH_REQUIRED') error.message = 'Codex 登录已失效，请先恢复本机登录，再明确继续；本轮不会自动重发。'; return error; }
 export function verifyCodexWorkbenchPolicy(result, cwd) {
   if (result.approvalPolicy !== 'untrusted' || result.approvalsReviewer !== 'user' || result.sandbox?.type !== 'readOnly' || result.sandbox.networkAccess !== false || result.cwd?.toLowerCase() !== cwd.toLowerCase()) throw new Error('Codex 未采用所要求的原生只读权限和用户审批，禁止发送任务');
 }
-async function verifyMcp(client, cwd, threadId) {
+async function verifyMcp(client, cwd, threadId, restricted = false, imageConversation = false) {
   const resolved = await client.request('config/read', { includeLayers: false, cwd });
-  for (const feature of ['apps', 'plugins', 'hooks', 'multi_agent', 'image_generation', 'browser_use', 'in_app_browser', ...disabled]) {
+  if (restricted) for (const feature of ['shell_tool', 'unified_exec', 'view_image']) {
+    if (resolved.config?.features?.[feature] !== false) throw new Error(`学习会话未确认关闭 ${feature}，禁止发送任务`);
+  }
+  if (restricted && resolved.config?.features?.code_mode_host !== imageConversation) throw new Error('Codex 未确认工具宿主配置，禁止发送任务');
+  if (resolved.config?.features?.image_generation !== imageConversation) throw new Error('Codex 未确认生图工具配置，禁止发送任务');
+  for (const feature of ['apps', 'plugins', 'hooks', 'multi_agent', 'browser_use', 'in_app_browser', ...disabled]) {
     if (resolved.config?.features?.[feature] !== false) throw new Error(`Codex 未确认关闭 ${feature}，禁止发送任务`);
   }
   if (Object.values(resolved.config?.mcp_servers || {}).some(server => server.enabled !== false)) throw new Error('Codex 存在其他已启用 MCP，禁止发送工作台任务');
@@ -44,19 +53,27 @@ export async function describeCodexWorkbench(config, { cwd, signal }) {
   try { checkVersion(client); if (!client.account.account && client.account.requiresOpenaiAuth !== false) throw new Error('请先在本机登录 Codex'); return { models: await client.models(), defaultModel: client.defaultModel, defaultEffort: client.defaultEffort, version: client.version }; }
   finally { await client.close(); }
 }
-export async function openCodexWorkbench(config, { cwd, neutralCwd, sessionId, signal, onRequest, onEvent, onExit, tools = [], onToolCall, approvalMode: mode = 'ask' }) {
-  const turnPolicy = codexTurnPolicy(mode);
-  let client, thread, turn, prompting = false, closed = false, completion, timer;
+export async function openCodexWorkbench(config, { cwd, neutralCwd, sessionId, signal, onRequest, onEvent, onExit, tools = [], onToolCall, approvalMode: mode = 'ask', restricted = false, webSearch = false, imageConversation = false }) {
+  if (imageConversation && (!restricted || tools.length || webSearch)) throw new Error('生图会话只能使用原生图片工具');
+  const imageProfile = imageConversation ? `jiva-image-${randomUUID()}` : null;
+  const turnPolicy = codexTurnPolicy(restricted ? 'ask' : mode);
+  const sandbox = imageConversation ? { permissions: imageProfile } : { sandbox: 'read-only' };
+  const imageOverrides = imageConversation ? [
+    `permissions.${imageProfile}={filesystem={":workspace_roots"="read"},network={enabled=false}}`,
+    `default_permissions="${imageProfile}"`,
+    'features.image_generation_animation=false',
+  ] : [];
+  let client, thread, turn, prompting = false, closed = false, completion, timer, structuredOutput = false;
   let remaining, timerStarted, approvalWaits = 0;
   function armTimer() {
     timerStarted = performance.now();
     timer = setTimeout(() => completion.reject(new Error('Codex 轮次超时，结果可能未知')), remaining);
   }
-  const items = new Map(), commands = new Map();
+  const items = new Map(), commands = new Map(), completedImages = new Set();
   let emitReasoning = createCodexReasoningEvents(onEvent);
   const live = params => !closed && prompting && params.threadId === thread && typeof turn === 'string' && params.turnId === turn;
   try {
-    client = await startCodexAppServer(config, { cwd: neutralCwd, signal, workbench: true, configOverrides: overrides(), onExit(error) { const failure = authMessage(error || new Error('Codex 连接断开')); completion?.reject(failure); onExit(failure); },
+    client = await startCodexAppServer(config, { cwd: neutralCwd, signal, workbench: true, restricted, imageConversation, configOverrides: [...overrides(), ...(webSearch ? ['web_search="live"'] : []), ...(restricted ? [`features.code_mode_host=${imageConversation}`] : []), ...imageOverrides], onExit(error) { const failure = authMessage(error || new Error('Codex 连接断开')); completion?.reject(failure); onExit(failure); },
       async onToolCall(params) {
         if (!live(params) || params.namespace && params.namespace !== 'jiva' || !tools.some(tool => tool.name === params.tool)) throw new Error('工作台工具不属于活动轮次或未声明');
         const value = await onToolCall({ name: params.tool, input: params.arguments, callId: params.callId });
@@ -64,6 +81,7 @@ export async function openCodexWorkbench(config, { cwd, neutralCwd, sessionId, s
         return { success: true, contentItems: value?.content ? [{ type: 'inputText', text: JSON.stringify({ ...value, content: undefined }) }, ...value.content.map(item => item.type === 'image' ? { type: 'inputImage', imageUrl: `data:${item.mimeType};base64,${item.data}` } : { type: 'inputText', text: item.text || '' })] : [{ type: 'inputText', text: JSON.stringify(value) }] };
       },
       async onRequest(method, params) {
+        if (imageConversation) throw new Error('生图会话不接受原生权限或文件操作');
         if (!live(params)) throw new Error('Codex 审批不属于活动轮次');
         if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) throw new Error('此工作台不支持额外权限、网络或输入扩权请求');
         const item = items.get(params.itemId);
@@ -87,7 +105,11 @@ export async function openCodexWorkbench(config, { cwd, neutralCwd, sessionId, s
       },
       async onNotification(method, params) {
         if (!prompting || params.threadId !== thread || closed) return;
-        if (method === 'turn/started' && !turn) turn = params.turn.id;
+        if (method === 'turn/started') {
+          turn ||= params.turn.id;
+          if (imageConversation && params.turn.id === turn) return onEvent('engine.turn_started', {});
+          return;
+        }
         if (params.turnId && turn && params.turnId !== turn) return;
         if (method.startsWith('item/reasoning/') || ['item/started', 'item/completed'].includes(method) && params.item?.type === 'reasoning') return emitReasoning(method, params);
         if (method === 'item/agentMessage/delta') return onEvent('message.delta', { text: params.delta, messageId: params.itemId, phase: items.get(params.itemId)?.phase });
@@ -97,11 +119,27 @@ export async function openCodexWorkbench(config, { cwd, neutralCwd, sessionId, s
         if (['item/started', 'item/completed'].includes(method) && params.item) {
           const item = params.item; items.set(item.id, item);
           const completed = method === 'item/completed';
+          if (structuredOutput && item.type === 'agentMessage' && completed && typeof item.text === 'string') await onEvent('message.completed', { text: item.text, messageId: item.id, phase: item.phase });
+          if (item.type === 'webSearch') await onEvent('tool.updated', { id: item.id, kind: 'webSearch', title: item.action?.query || item.query || '搜索资料', status: completed ? 'completed' : 'running' });
           if (item.type === 'commandExecution') {
             if (!commands.has(item.id)) commands.set(item.id, randomUUID());
             if (completed) await onEvent('command.completed', { toolCallId: item.id, commandId: commands.get(item.id), output: bounded(item.aggregatedOutput), exitCode: item.exitCode ?? null, truncated: Buffer.byteLength(item.aggregatedOutput || '') > 1024 * 1024, namespace: 'codex' });
           }
           if (item.type === 'fileChange' && completed) await onEvent('file.native_diff', { changes: item.changes, status: item.status, namespace: 'codex' });
+          if (imageConversation && item.type === 'imageGeneration') {
+            const tool = { id: item.id, kind: item.type, title: 'Codex ImageGen' };
+            if (completedImages.has(item.id)) return;
+            if (!completed) return onEvent('tool.updated', { ...tool, status: 'running' });
+            completedImages.add(item.id);
+            try {
+              const bytes = await codexImageResult(item, { cwd, codexHome: config.codexCli.codexHome, threadId: thread });
+              await onEvent('tool.updated', { ...tool, status: 'running', imageStage: 'saving' });
+              await onEvent('image.generated', { itemId: item.id, bytes });
+            } catch (error) {
+              return onEvent('tool.updated', { ...tool, status: 'failed', error: error.code ? '无法读取或保存 Codex 生图结果' : error.message });
+            }
+            return onEvent('tool.updated', { ...tool, status: 'completed' });
+          }
           if (['commandExecution', 'fileChange', 'dynamicToolCall', 'mcpToolCall', 'imageGeneration', 'collabToolCall'].includes(item.type)) await onEvent('tool.updated', { id: item.id, kind: item.type, title: item.type === 'commandExecution' ? item.command : item.type, status: completed ? ['failed', 'declined', 'cancelled'].includes(item.status) ? item.status === 'declined' ? 'failed' : item.status : 'completed' : 'running' });
         }
         if (method === 'error' && !params.willRetry) completion?.reject(new Error(params.error?.message || 'Codex 执行失败'));
@@ -111,24 +149,28 @@ export async function openCodexWorkbench(config, { cwd, neutralCwd, sessionId, s
         }
       },
     });
-    checkVersion(client);
+    checkVersion(client, imageConversation);
     if (!client.account.account && client.account.requiresOpenaiAuth !== false) throw new Error('请先在本机登录 Codex');
-    const options = { cwd, sandbox: 'read-only', approvalPolicy: 'untrusted', approvalsReviewer: 'user', runtimeWorkspaceRoots: [cwd], model: config.codexCli.model, config: { 'sandbox_workspace_write.network_access': false }, ...(!sessionId && { allowProviderModelFallback: false }) };
+    const options = { cwd, ...sandbox, approvalPolicy: 'untrusted', approvalsReviewer: 'user', runtimeWorkspaceRoots: [cwd], ...(config.codexCli.model && { model: config.codexCli.model }), config: { 'sandbox_workspace_write.network_access': false }, ...(!sessionId && { allowProviderModelFallback: false }), ...(imageConversation && { developerInstructions: imageConversationInstructions }) };
     const result = await client.request(sessionId ? 'thread/resume' : 'thread/start', { ...options, ...(sessionId ? { threadId: sessionId, excludeTurns: true } : { ephemeral: false, dynamicTools: tools.map(tool => ({ type: 'function', ...tool })) }) }, 60000);
     thread = result.thread.id; verifyCodexWorkbenchPolicy(result, cwd);
-    if (result.model && result.model !== config.codexCli.model) throw new Error('Codex 返回模型与会话固定模型不一致，禁止静默替换');
-    await verifyMcp(client, cwd, thread);
+    if (imageConversation && (result.activePermissionProfile?.id !== imageProfile || result.activePermissionProfile.extends || result.runtimeWorkspaceRoots?.length !== 1 || result.runtimeWorkspaceRoots[0].toLowerCase() !== cwd.toLowerCase())) throw new Error('Codex 未确认仅可读取生图工作区');
+    if (config.codexCli.model && result.model && result.model !== config.codexCli.model) throw new Error('Codex 返回模型与会话固定模型不一致，禁止静默替换');
+    await verifyMcp(client, cwd, thread, restricted, imageConversation);
     return {
-      sessionId: thread, version: client.version, capabilities: { verified: true, resume: true, clientFiles: false, clientTerminal: false, approval: 'native', approvalMode: turnPolicy.mode, fileReads: 'native_full_disk', nativePolicy: result.sandbox, applicationTools: tools.length > 0, images: true },
-      async prompt(text, onDelivery = () => {}, images = [], files = []) {
+      sessionId: thread, version: client.version, capabilities: { verified: true, resume: true, clientFiles: false, clientTerminal: false, approval: 'native', approvalMode: turnPolicy.mode, fileReads: restricted ? 'none' : 'native_full_disk', nativePolicy: result.sandbox, applicationTools: tools.length > 0, images: true },
+      async prompt(text, onDelivery = () => {}, images = [], files = [], { outputSchema } = {}) {
         if (prompting || closed) throw new Error('Codex 会话不可发送');
+        structuredOutput = !!outputSchema;
         const release = await acquireExternalResource('codex', signal);
         try {
-          signal?.throwIfAborted(); await verifyMcp(client, cwd, thread);
-          prompting = true; turn = null; items.clear(); commands.clear(); emitReasoning = createCodexReasoningEvents(onEvent); completion = Promise.withResolvers(); completion.promise.catch(() => {});
+          signal?.throwIfAborted(); await verifyMcp(client, cwd, thread, restricted, imageConversation);
+          prompting = true; turn = null; items.clear(); commands.clear(); completedImages.clear(); emitReasoning = createCodexReasoningEvents(onEvent); completion = Promise.withResolvers(); completion.promise.catch(() => {});
           remaining = 30 * 60 * 1000; armTimer();
           onDelivery('attempted');
-          const response = await client.request('turn/start', { threadId: thread, model: config.codexCli.model, summary: 'auto', ...(config.effort && { effort: config.effort }), approvalPolicy: turnPolicy.approvalPolicy, approvalsReviewer: turnPolicy.approvalsReviewer, sandboxPolicy: turnPolicy.sandboxPolicy, input: [{ type: 'text', text }, ...images.map(image => ({ type: 'image', url: `data:${image.mimeType};base64,${image.data}` })), ...codexFileReferences(files)] }, 60000);
+          const input = imageConversation ? imageConversationInput(text, images) : [{ type: 'text', text }, ...images.map(image => ({ type: 'image', url: `data:${image.mimeType};base64,${image.data}` })), ...codexFileReferences(files)];
+          const permissions = imageConversation ? { permissions: imageProfile } : { sandboxPolicy: turnPolicy.sandboxPolicy };
+          const response = await client.request('turn/start', { threadId: thread, ...(config.codexCli.model && { model: config.codexCli.model }), summary: 'auto', ...(config.effort && { effort: config.effort }), ...(outputSchema && { outputSchema }), approvalPolicy: turnPolicy.approvalPolicy, approvalsReviewer: turnPolicy.approvalsReviewer, ...permissions, input }, 60000);
           turn ||= response.turn.id; return await completion.promise;
         } finally { clearTimeout(timer); prompting = false; completion = null; release(); }
       },

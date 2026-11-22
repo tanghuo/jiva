@@ -88,12 +88,46 @@
 .wiki-main { --wiki-padding: 32px; width: 100%; max-width: 1560px; min-width: 0; margin: 0 auto; padding: 0 var(--wiki-padding) 52px; }
 .wiki-main [hidden] { display: none !important; }
 .wiki-back-menu { position: fixed; right: auto; z-index: 20; width: 160px; max-width: calc(100vw - 16px); }
+.wiki-back-menu hr { border: 0; border-top: 1px solid var(--line); margin: var(--sp-1) 0; }
 .source-reference { display: inline; min-width: 0; }
 .source-reference-menu { display: block; position: fixed; right: auto; z-index: 100; width: 170px; max-width: calc(100vw - 16px); }
 .wiki-eyebrow { font-size: var(--fs-caption); color: var(--muted); letter-spacing: 1.6px; margin-bottom: var(--sp-2); }
 .wiki-main h1 { font-size: var(--fs-page); font-weight: 600; letter-spacing: -.7px; color: var(--ink); }
 .wiki-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .wiki-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); padding-bottom: 20px; }
+.wiki-float.is-inline .ui-float-top { margin-bottom: var(--sp-2); }
+.wiki-float.is-inline .ui-float-title h1 { white-space: normal; }
+.ui-float-inline-filters { position: relative; z-index: 13; margin-bottom: var(--sp-4); }
+.wiki-float.is-inline .wiki-toolbar {
+  justify-content: flex-start;
+  align-items: flex-start;
+  padding: var(--sp-2);
+  border-radius: var(--r-lg);
+}
+.wiki-float.is-inline .wiki-toolbar > span { align-self: center; margin-left: auto; }
+.wiki-float.is-inline .wiki-type-chips { display: none; }
+.wiki-float.is-inline .wiki-toolbar :is(.wiki-tag-filter-menu, .wiki-view-menu-panel, .menu-panel, .ui-select-list) {
+  border-color: var(--line);
+  background: var(--panel);
+  backdrop-filter: none;
+}
+@media (max-width: 900px) {
+  .wiki-float.is-inline .ui-float-top { grid-template-columns: minmax(0, 1fr) auto; }
+  .wiki-float.is-inline .ui-float-search { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 720px) {
+  .wiki-float.is-inline .ui-float-top { position: static; }
+  .wiki-float.is-inline .wiki-type-chips { display: flex; flex: 1 0 100%; flex-wrap: wrap; }
+  .wiki-float.is-inline .wiki-type-chips > button { min-height: var(--h-md); }
+  .wiki-float.is-inline .wiki-toolbar > span { order: 1; flex: 0 0 auto; }
+  .wiki-float.is-inline .wiki-tag-filter > button { min-width: 0; }
+  .wiki-float.is-inline .wiki-view-menu,
+  .wiki-float.is-inline .wiki-list-menu { position: static; }
+  .wiki-float.is-inline :is(.wiki-view-menu-panel, .wiki-list-menu .menu-panel) { right: 0; }
+}
+@media (max-width: 370px) {
+  .wiki-float.is-inline .wiki-ask-agent > span { display: none; }
+}
 .wiki-toolbar .wiki-search { flex: 1 1 200px; }
 .wiki-tag-filter { position: relative; max-width: 100%; }
 .wiki-tag-filter > button { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: var(--h-md); min-width: 144px; }
@@ -207,7 +241,6 @@ p.wiki-error { background: var(--panel-2); padding: var(--sp-4); border-radius: 
 .wiki-composer { width: min(1120px, calc(100vw - 32px)); }
 .wiki-composer .ui-dialog-header p { margin-top: var(--sp-1); color: var(--muted); font-size: var(--fs-small); }
 .wiki-composer .wiki-form-fields { max-height: calc(100dvh - 260px); }
-.wiki-composer-tags > p { margin-top: var(--sp-2); }
 .wiki-draft-list { display: grid; gap: var(--sp-4); }
 .wiki-composer-single .wiki-content-draft { border: 0; padding: 0; background: transparent; }
 .wiki-composer-single .wiki-material-filter { display: flex; align-items: center; }
@@ -345,11 +378,11 @@ p.wiki-error { background: var(--panel-2); padding: var(--sp-4); border-radius: 
 .wiki-detail-image-stage .wiki-original, .wiki-image-navigation { grid-area: 1 / 1; }
 .wiki-detail-image-stage .wiki-image-tools { grid-area: 2 / 1; }
 .wiki-image-navigation { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; pointer-events: none; padding: var(--sp-3); }
-.wiki-image-navigation > button.text-button { width: clamp(64px, 12%, 144px); height: 60%; max-height: 320px; padding: 0; border: 0; border-radius: var(--r-lg); background: transparent; color: rgb(255 255 255 / .7); opacity: 0; pointer-events: auto; transition: opacity 160ms ease, background 160ms ease; }
-.wiki-image-navigation > button.text-button:hover, .wiki-image-navigation > button.text-button:focus-visible { opacity: 1; background: rgb(0 0 0 / .12); color: rgb(255 255 255 / .7); }
+.wiki-image-navigation > button.text-button { width: clamp(64px, 12%, 144px); height: 60%; max-height: 320px; padding: 0; border: 0; border-radius: var(--r-lg); background: transparent; color: var(--media-control-ink); opacity: 0; pointer-events: auto; transition: opacity 160ms ease, background 160ms ease; }
+.wiki-image-navigation > button.text-button:hover, .wiki-image-navigation > button.text-button:focus-visible { opacity: 1; background: var(--media-control-hover); color: var(--media-control-ink); }
 .wiki-image-navigation > button.text-button:disabled:hover { opacity: .25; }
-.wiki-image-navigation > button svg { filter: drop-shadow(0 1px 3px rgb(0 0 0 / .45)); }
-.wiki-image-navigation .wiki-detail-navigation-progress { color: rgb(255 255 255 / .7); filter: drop-shadow(0 1px 3px rgb(0 0 0 / .45)); }
+.wiki-image-navigation > button svg { filter: drop-shadow(var(--media-control-shadow)); }
+.wiki-image-navigation .wiki-detail-navigation-progress { color: var(--media-control-ink); filter: drop-shadow(var(--media-control-shadow)); }
 @media (hover: none) { .wiki-image-navigation > button.text-button { opacity: .65; } .wiki-image-navigation > button.text-button:disabled { opacity: .2; } }
 .wiki-text-document { background: var(--panel); padding: var(--sp-6); border: 1px solid var(--line); border-radius: var(--r-lg); }
 .wiki-text-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: flex-end; margin-bottom: var(--sp-3); }
@@ -736,7 +769,6 @@ p.wiki-error > button ~ button { margin-left: 0; }
 .lan-sharing-qr-block > p { margin: 0 0 var(--sp-2); }
 .wiki-video-setup { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-4) var(--sp-4); border: 1px dashed var(--line); border-radius: var(--r-lg); background: var(--bg); }
 .wiki-video-setup p { margin: 0; color: var(--muted); font-size: var(--fs-small); line-height: 1.6; }
-.wiki-material-note { margin-left: var(--sp-2); color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
 
 /* ---------- Detail: immersive two columns ----------
    One glass bar on top (back + title | secondary actions + ···), the media full-bleed on the left,
@@ -806,12 +838,12 @@ p.wiki-error > button ~ button { margin-left: 0; }
 }
 .wiki-album-cover-stack::before { transform: translate(3px, 3px); opacity: .55; }
 .wiki-album-cover-stack::after { transform: translate(1.5px, 1.5px); opacity: .8; }
-.wiki-album-cover-img { position: absolute; inset: 0; z-index: 1; border-radius: var(--r-lg); overflow: hidden; display: grid; place-items: center; box-shadow: var(--e-1), inset 0 0 0 1px color-mix(in srgb, var(--glass-line, #fff) 35%, transparent); }
+.wiki-album-cover-img { position: absolute; inset: 0; z-index: 1; border-radius: var(--r-lg); overflow: hidden; display: grid; place-items: center; box-shadow: var(--e-1), inset 0 0 0 1px color-mix(in srgb, var(--glass-line, var(--on-media)) 35%, transparent); }
 .wiki-album-cover-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .wiki-album-count {
   position: absolute; z-index: 2; top: 8px; right: 8px;
   display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px;
-  border-radius: 999px; background: color-mix(in srgb, var(--ink) 72%, transparent); color: var(--on-accent, #fff);
+  border-radius: 999px; background: color-mix(in srgb, var(--ink) 72%, transparent); color: var(--on-accent, var(--on-media));
   font-size: var(--fs-caption, 12px); font-weight: 600; letter-spacing: .02em;
 }
 .wiki-album-card-meta { display: grid; gap: 4px; min-width: 0; padding: 0 2px 2px; }
@@ -883,7 +915,7 @@ p.wiki-error > button ~ button { margin-left: 0; }
   width: 100%;
   border-radius: 0; /* weaken card feel */
   box-shadow: none;
-  background: color-mix(in srgb, var(--c-deep, #1F124A) 88%, #000);
+  background: color-mix(in srgb, var(--c-deep, var(--ink)) 88%, var(--media-black));
 }
 .wiki-album-tile-open img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .wiki-album-grid.is-strip .wiki-album-tile-open img {
@@ -894,25 +926,32 @@ p.wiki-error > button ~ button { margin-left: 0; }
 }
 
 /* Continuous, square-edged image minimap with a draggable viewport. */
-.wiki-album-minimap { position: absolute; top: 0; right: 0; bottom: 0; width: 80px; z-index: 5; display: flex; flex-direction: column; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent; }
+.wiki-album-minimap { position: absolute; top: 0; right: 28px; bottom: 0; width: 80px; z-index: 5; display: flex; flex-direction: column; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent; }
 .wiki-album-minimap-scroller { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; cursor: grab; user-select: none; }
 .wiki-album-minimap-scroller:active { cursor: grabbing; }
 .wiki-album-minimap-scroller::-webkit-scrollbar { display: none; }
 .wiki-album-minimap-content { position: relative; background: var(--media-bg); }
 .wiki-album-minimap-content > [data-minimap-index] { position: absolute; left: 0; width: 100%; padding: 0; border: 0; border-radius: 0; overflow: hidden; background: transparent; }
 .wiki-album-minimap-content img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 0; pointer-events: none; }
-.wiki-album-minimap-content [data-minimap-index] span { position: absolute; bottom: 0; right: 0; padding: 0 3px; border-radius: 0; background: rgb(0 0 0 / .55); color: white; font-size: 10px; line-height: 1.5; font-variant-numeric: tabular-nums; pointer-events: none; }
+.wiki-album-minimap-content [data-minimap-index] span { position: absolute; bottom: 0; right: 0; padding: 0 3px; border-radius: 0; background: var(--media-scrim); color: white; font-size: 10px; line-height: 1.5; font-variant-numeric: tabular-nums; pointer-events: none; }
 .wiki-album-minimap-viewport { position: absolute; left: 0; width: 100%; border: 1px solid color-mix(in srgb, var(--ink) 65%, transparent); background: color-mix(in srgb, var(--ink) 20%, transparent); pointer-events: none; border-radius: 0; }
 .wiki-album-minimap-count { text-align: center; padding: 4px 0; color: var(--ink); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
-.wiki-album-strip-scroller { margin-right: 92px; }
+.wiki-album-strip-scroller { margin-right: 120px; }
 @media (max-width: 600px) {
   .wiki-album-minimap { width: 52px; }
-  .wiki-album-strip-scroller { margin-right: 60px; }
+  .wiki-album-strip-scroller { margin-right: 88px; }
 }
+
+.wiki-album-global-progress { position: absolute; top: 0; right: 0; bottom: 24px; width: 20px; z-index: 5; }
+.wiki-album-global-progress input { writing-mode: vertical-lr; direction: ltr; appearance: none; display: block; width: 20px; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: pointer; touch-action: none; }
+.wiki-album-global-progress input::-webkit-slider-runnable-track { width: 4px; height: 100%; background: color-mix(in srgb, var(--ink) 18%, transparent); }
+.wiki-album-global-progress input::-webkit-slider-thumb { appearance: none; width: 14px; height: 28px; margin-left: -5px; border: 1px solid var(--panel); border-radius: 0; background: var(--ink); }
+.wiki-album-global-progress input::-moz-range-track { width: 4px; background: color-mix(in srgb, var(--ink) 18%, transparent); }
+.wiki-album-global-progress input::-moz-range-thumb { width: 12px; height: 26px; border: 1px solid var(--panel); border-radius: 0; background: var(--ink); }
 
 .wiki-album-strip-progress {
   position: absolute;
-  right: 104px;
+  right: 132px;
   bottom: 14px;
   z-index: 4;
   width: fit-content;
@@ -922,13 +961,13 @@ p.wiki-error > button ~ button { margin-left: 0; }
   height: 28px;
   padding: 0 10px 0 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--c-deep, #1F124A) 62%, transparent);
-  color: var(--on-accent, #fffaf2);
+  background: color-mix(in srgb, var(--c-deep, var(--ink)) 62%, transparent);
+  color: var(--on-accent, var(--on-media));
   font-size: var(--fs-caption, 12px);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   backdrop-filter: blur(8px);
-  box-shadow: 0 2px 8px rgb(0 0 0 / .18);
+  box-shadow: var(--media-progress-shadow);
   pointer-events: none;
 }
 .wiki-album-strip-progress-bar {
@@ -936,28 +975,43 @@ p.wiki-error > button ~ button { margin-left: 0; }
   width: 56px;
   height: 3px;
   border-radius: 999px;
-  background: rgb(255 255 255 / .25);
+  background: var(--media-progress-track);
   overflow: hidden;
 }
 .wiki-album-strip-progress-bar > i {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--on-accent, #fffaf2);
+  background: var(--on-accent, var(--on-media));
 }
 .wiki-album-strip-progress-count { white-space: nowrap; }
 .wiki-album-cover-badge {
   position: absolute; left: 8px; top: 8px; padding: 2px 8px; border-radius: 999px;
-  background: color-mix(in srgb, var(--c-deep, var(--ink)) 82%, transparent); color: var(--on-accent, #fff);
+  background: color-mix(in srgb, var(--c-deep, var(--ink)) 82%, transparent); color: var(--on-accent, var(--on-media));
   font-size: var(--fs-caption, 12px); font-weight: 600;
 }
 .wiki-album-tile-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .wiki-album-empty { grid-column: 1 / -1; display: grid; gap: var(--sp-3); justify-items: start; padding: var(--sp-6) 0; }
 
 /* Album workspace: compact controls, adjustable contact sheet, image-first viewer. */
-.wiki-album-header.page-header { margin-bottom: 4px; }
-.wiki-album-header .page-header-row { align-items: center; }
-.wiki-album-header h1 { letter-spacing: -.025em; }
+.wiki-album-header.page-header { margin-bottom: 0; padding: 4px 0 8px; border-bottom: 1px solid var(--line); }
+.wiki-album-header .page-header-row { align-items: center; gap: 8px 16px; }
+.wiki-album-header .page-header-text { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0; }
+.wiki-album-header .wiki-album-back { margin: 0; flex-shrink: 0; min-height: 28px; width: 28px; padding: 0; }
+.wiki-main .wiki-album-header h1 { font-size: 16px; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.wiki-album-header .page-header-text > button, .wiki-album-item-count { flex-shrink: 0; }
+.wiki-album-item-count { color: var(--muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.wiki-album-header .page-header-actions { gap: 8px; }
+.wiki-album-header .wiki-album-toolbar { padding: 0; border: 0; gap: 8px; }
+.wiki-album-info { padding: 4px 0 8px; }
+@media (max-width: 900px) {
+  .wiki-album-header .page-header-text { flex-basis: 100%; }
+  .wiki-album-header .page-header-actions { width: 100%; justify-content: flex-end; }
+  .wiki-album-header .wiki-album-toolbar { flex: 1; }
+  .wiki-album-header .wiki-album-density { gap: 4px; }
+  .wiki-album-header .wiki-album-density input { width: 70px; }
+  .wiki-album-header .wiki-album-strip-width > span { display: none; }
+}
 .wiki-album-sub { margin-top: 6px; }
 .wiki-album-sub > span:first-child, .wiki-album-source { display: inline-flex; align-items: center; gap: 6px; }
 .wiki-album-source { color: var(--muted); text-decoration: none; }
@@ -1073,10 +1127,10 @@ p.wiki-error > button ~ button { margin-left: 0; }
   display: grid; place-items: center; align-self: stretch; min-width: 72px; padding: 0;
 }
 .wiki-album-nav.is-prev, .wiki-album-nav.is-next {
-  background: linear-gradient(90deg, color-mix(in srgb, #000 28%, transparent), transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--media-black) 28%, transparent), transparent);
 }
-.wiki-album-nav.is-next { background: linear-gradient(270deg, color-mix(in srgb, #000 28%, transparent), transparent); }
-.wiki-album-nav:hover:not(:disabled) { opacity: 1; background-color: color-mix(in srgb, #000 18%, transparent); }
+.wiki-album-nav.is-next { background: linear-gradient(270deg, color-mix(in srgb, var(--media-black) 28%, transparent), transparent); }
+.wiki-album-nav:hover:not(:disabled) { opacity: 1; background-color: color-mix(in srgb, var(--media-black) 18%, transparent); }
 .wiki-album-nav:disabled { opacity: .25; cursor: default; }
 .wiki-album-viewer-hotzones { grid-template-columns: minmax(72px, 12vw) 1fr minmax(72px, 12vw); }
 @media (prefers-reduced-motion: reduce) { .wiki-album-viewer[open], .wiki-album-tile-open img, .wiki-album-tile-number, .wiki-album-filmstrip button { transition: none; } }
@@ -1089,7 +1143,7 @@ p.wiki-error > button ~ button { margin-left: 0; }
 
 .canvas-card.is-album .canvas-album { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; border-radius: var(--r-md); overflow: hidden; background: var(--media-bg); color: var(--muted); }
 .canvas-card.is-album .canvas-album img { width: 100%; height: 100%; object-fit: cover; }
-.canvas-card.is-album .canvas-album span { position: absolute; right: 8px; top: 8px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 72%, transparent); color: #fff; font-size: 12px; font-weight: 600; }
+.canvas-card.is-album .canvas-album span { position: absolute; right: 8px; top: 8px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 72%, transparent); color: var(--on-media); font-size: 12px; font-weight: 600; }
 
 .wiki-main[data-c-surface="album"] { background: transparent; }
 .wiki-main.is-album:has(.wiki-album-grid.is-strip) { max-width: none; padding-bottom: 12px; }

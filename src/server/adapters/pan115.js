@@ -5,23 +5,35 @@ import path from 'node:path';
 import QRCode from 'qrcode';
 import { importError } from '../../shared/domain/magnetImport.js';
 import { childEnvironment } from '../../shared/runtime/childEnvironment.js';
+import { redactDiagnostic, diagnosticError } from '../../shared/runtime/diagnosticRedaction.js';
 
 export function run115Process(executable, args, input, { signal, timeout = 180000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { env: childEnvironment(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '', size = 0, settled = false;
-    const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); error ? reject(error) : resolve(value); };
+    let stdout = '', stderr = '', size = 0, stderrTruncated = false, settled = false;
+    let processSecrets = [];
+    try { processSecrets = Object.values(JSON.parse(input).credential || {}); } catch { /* PowerShell input is never logged. */ }
+    const helper = !/powershell(?:\.exe)?$/i.test(path.basename(executable));
+    const processDiagnostic = () => helper ? redactDiagnostic({ stdout, stderr, stderrTruncated }, processSecrets) : undefined;
+    const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); if (error && helper) error.diagnostic = processDiagnostic(); error ? reject(error) : resolve(value); };
     const abort = () => { child.kill(); finish(importError('操作已停止', 409, 'IMPORT_STOPPED')); };
     const timer = setTimeout(() => { child.kill(); finish(importError('115 操作超时，可按阶段重试', 504, '115_TIMEOUT')); }, timeout);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     child.stdout.on('data', chunk => { size += chunk.length; if (size > 16 * 1024 * 1024) { child.kill(); finish(importError('115 返回清单过大', 413)); } else stdout += chunk; });
-    child.stderr.resume();
+    child.stderr.on('data', chunk => {
+      const remaining = 16 * 1024 * 1024 - Buffer.byteLength(stderr);
+      if (chunk.length > remaining) stderrTruncated = true;
+      if (remaining > 0) stderr += chunk.subarray(0, remaining).toString();
+    });
     child.stdin.on('error', () => {});
     child.on('error', () => finish(importError('115 辅助程序不可用，请运行 npm run build:115', 503, '115_UNAVAILABLE')));
-    child.on('close', code => {
-      if (code !== 0 && !stdout.startsWith('{')) finish(importError('115 辅助程序执行失败', 502));
-      else finish(null, stdout);
+    child.on('close', (code, exitSignal) => {
+      if (code !== 0 && !stdout.startsWith('{')) finish(Object.assign(importError('115 辅助程序执行失败', 502, '115_PROCESS_FAILED'), { exitCode: code, exitSignal }));
+      else if (code !== 0 && helper) {
+        try { const result = JSON.parse(stdout); result.process = redactDiagnostic({ exitCode: code, exitSignal, stderr, stderrTruncated }, processSecrets); finish(null, JSON.stringify(result)); }
+        catch { finish(Object.assign(importError('115 辅助程序返回无效数据', 502, '115_RESPONSE_INVALID'), { exitCode: code, exitSignal })); }
+      } else finish(null, stdout);
     });
     child.stdin.end(input);
   });
@@ -40,11 +52,24 @@ export function create115Adapter({ dataDir, binary = path.join(import.meta.dirna
   }
   function secretPath(accountId) { if (!/^\d+$/.test(String(accountId))) throw importError('115 账号标识无效'); return path.join(secrets, `${accountId}.dpapi`); }
   async function invoke(input, options) {
-    let result;
-    try { result = JSON.parse(await processRunner(binary, [], JSON.stringify(input), options)); }
-    catch (e) { if (e.statusCode) throw e; throw importError('115 辅助程序返回无效数据', 502); }
+    let result, output;
+    const secrets = Object.values(input.credential || {});
+    try { output = await processRunner(binary, [], JSON.stringify(input), options); result = JSON.parse(output); }
+    catch (e) {
+      if (e.statusCode) throw e;
+      throw Object.assign(importError('115 辅助程序返回无效数据', 502, '115_RESPONSE_INVALID'), { diagnostic: redactDiagnostic({ output, cause: diagnosticError(e) }, secrets) });
+    }
+    for (const entry of Array.isArray(result.diagnostics) ? result.diagnostics.slice(0, 200) : []) {
+      options?.onDiagnostic?.({ kind: 'http',
+        operation: ['submit', 'tasks', 'identity', 'other'].includes(entry.operation) ? entry.operation : 'other',
+        httpStatus: Number.isInteger(entry.httpStatus) ? entry.httpStatus : null,
+        validJson: entry.json === true, state: typeof entry.state === 'boolean' ? entry.state : null,
+        ...(entry.errorResponse !== undefined ? { errorResponse: redactDiagnostic(entry.errorResponse, secrets) } : {}),
+        errno: Number.isInteger(entry.errno) ? entry.errno : null, errcode: Number.isInteger(entry.errcode) ? entry.errcode : null });
+    }
     if (!result.ok) {
       const messages = {
+        SUBMISSION_REJECTED: '115 明确拒绝了本次提交，请根据错误码在 115 中核对原因后重新提交',
         AUTH_REQUIRED: '115 登录已失效，请用任务原账号重新扫码登录',
         REMOTE_BLOCKED: '115 暂时拒绝接口访问（HTTP 403/405/429），已暂停重试。请稍后从当前阶段重试，无需新建任务',
         REMOTE_NETWORK_FAILED: '连接 115 失败，请检查网络后重试',
@@ -52,7 +77,13 @@ export function create115Adapter({ dataDir, binary = path.join(import.meta.dirna
         REMOTE_RESPONSE_INVALID: '115 返回的数据格式异常，请稍后重试',
       };
       const code = /^[A-Z_]+$/.test(result.code) ? result.code : 'UNKNOWN';
-      throw importError(messages[code] || `115 操作失败：${code}`, ['AUTH_REQUIRED', 'REMOTE_BLOCKED'].includes(code) ? 409 : 502, code);
+      const rejected = code === 'SUBMISSION_REJECTED' && result.diagnostics?.findLast?.(d => d.operation === 'submit' && d.state === false);
+      const remoteCode = rejected && (Number.isInteger(rejected.errcode) && rejected.errcode || Number.isInteger(rejected.errno) && rejected.errno);
+      const failure = redactDiagnostic(result, secrets);
+      const lastResponse = failure.diagnostics?.findLast?.(d => d.errorResponse !== undefined)?.errorResponse;
+      const responseMessages = lastResponse && typeof lastResponse === 'object' ? [lastResponse.error_msg, lastResponse.error, lastResponse.msg, lastResponse.message] : [];
+      const detail = [...new Set(responseMessages.filter(v => typeof v === 'string' && v))].join('；') || (typeof failure.error === 'string' ? failure.error.split('\n')[0] : '');
+      throw Object.assign(importError((messages[code] || `115 操作失败：${code}`) + (remoteCode ? `（115 错误码：${remoteCode}）` : '') + (detail ? `：${detail}` : ''), ['AUTH_REQUIRED', 'REMOTE_BLOCKED', 'SUBMISSION_REJECTED'].includes(code) ? 409 : 502, code), { diagnostic: failure });
     }
     return result.data;
   }
@@ -71,19 +102,21 @@ export function create115Adapter({ dataDir, binary = path.join(import.meta.dirna
     async call(accountId, action, fields = {}, options) {
       options?.signal?.throwIfAborted();
       const key = String(accountId), snapshot = taskSnapshots.get(key);
-      if (action === 'tasks' && snapshot?.expires > now()) {
+      if (action === 'tasks' && !options?.fresh && snapshot?.expires > now()) {
+        options?.onDiagnostic?.({ source: 'cache', ageMs: now() - snapshot.at, cachedError: !!snapshot.error });
         if (snapshot.error) throw snapshot.error;
         return structuredClone(snapshot.data);
       }
       let credential;
+      options?.onDiagnostic?.({ source: 'bridge' });
       try { credential = JSON.parse(await crypt(await readFile(secretPath(accountId), 'utf8'), true)); }
       catch { throw importError('请用原 115 账号重新登录', 409, 'AUTH_REQUIRED'); }
       try {
         const data = await invoke({ ...fields, action, credential }, options);
-        if (action === 'tasks') taskSnapshots.set(key, { data: structuredClone(data), expires: now() + 30000 });
+        if (action === 'tasks') taskSnapshots.set(key, { data: structuredClone(data), at: now(), expires: now() + 30000 });
         return data;
       } catch (error) {
-        if (action === 'tasks' && error.code !== 'IMPORT_STOPPED') taskSnapshots.set(key, { error, expires: now() + (error.code === 'REMOTE_BLOCKED' ? 60000 : 15000) });
+        if (action === 'tasks' && error.code !== 'IMPORT_STOPPED') taskSnapshots.set(key, { error, at: now(), expires: now() + (error.code === 'REMOTE_BLOCKED' ? 60000 : 15000) });
         throw error;
       } finally {
         if (action === 'submit') taskSnapshots.delete(key);

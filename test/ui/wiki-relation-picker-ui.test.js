@@ -128,7 +128,7 @@ test("Image selection survives pages, filters, preview, removal and failed saves
   await openRelationAdvanced(picker);
   await picker.getByLabel("关系名称", { exact: true }).fill("提示词");
   let attempts = 0;
-  await page.route("**/api/relations/batch", async (route) => {
+  await page.route(new RegExp("/api/relations/batch(?:\\?|$)"), async (route) => {
     attempts++;
     if (attempts === 1) await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "稍后重试" }) });
     else await route.continue();

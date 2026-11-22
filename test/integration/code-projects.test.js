@@ -18,6 +18,9 @@ test('local project snapshot, merges, commit files, staged/unstaged diff and clo
   assert.ok(snapshot.git.changes.some(c=>c.path==='src/leaf.js'&&c.staged&&!c.unstaged));
   assert.ok(snapshot.git.changes.some(c=>c.path==='src/main.js'&&!c.staged&&c.unstaged));
   const detail=await service.commit(snapshot.id,f.initial);assert.ok(detail.files.includes('src/main.js'));
+  assert.deepEqual((await service.history(snapshot.id,['src/main.js'])).hashes,[f.initial]);
+  await assert.rejects(async()=>service.history(snapshot.id,['../.git/config']),{statusCode:400});
+  await assert.rejects(async()=>service.history(snapshot.id,[]),{statusCode:400});
   assert.match((await service.diff(snapshot.id,{file:'src/leaf.js',area:'staged'})).diff,/return 2/);
   assert.match((await service.diff(snapshot.id,{file:'src/main.js',area:'unstaged'})).diff,/leaf\(\) \+ 1/);
   assert.match((await service.diff(snapshot.id,{file:'src/main.js',hash:f.initial})).diff,/function start/);

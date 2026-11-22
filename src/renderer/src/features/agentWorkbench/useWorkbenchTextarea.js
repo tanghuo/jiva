@@ -10,5 +10,5 @@ export default function useWorkbenchTextarea(text) {
   const element = useRef(null);
   const attach = useCallback(node => { element.current = node; resize(node); }, []);
   useLayoutEffect(() => { resize(element.current); }, [text]);
-  return attach;
+  return { ref: attach, element, focus: () => element.current?.focus() };
 }

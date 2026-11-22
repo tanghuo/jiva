@@ -1,4 +1,4 @@
-import { useEffect,useRef,useState } from 'react';
+import { useEffect,useId,useLayoutEffect,useRef,useState } from 'react';
 import { quotaProviders,quotaPresentation } from '../../shared/domain/quota.js';
 import { useQuotaOccluded } from './quotaOcclusion.js';
 import { GripVertical, ChevronDown, X, RefreshCw, Gauge } from 'lucide-react';
@@ -12,6 +12,38 @@ const compactLabel = label => label
   .replace(/Five Hour Limit Remaining|300\s*分钟|五小时(?:额度|限额)?|5\s*小时(?:额度|限额)?/gi,'5 小时额度');
 const bucketValue = bucket => !bucket?'待更新':bucket.remainingPercent!==null?`剩 ${Math.round(bucket.remainingPercent)}%`:bucket.balance?`${bucket.balance.value} ${bucket.balance.unit==='cents'?'美分':bucket.balance.unit}`:'用量未知';
 const hasPin = (pins,sourceId,bucketId) => pins.some(p=>p[0]===sourceId&&p[1]===bucketId);
+function pinnedWindow({bucket, source}) {
+  if (!bucket) return '';
+  const label = compactLabel(bucket.label);
+  if (bucket.windowMinutes === 10080 || label.includes('每周额度')) return '每周';
+  if (bucket.windowMinutes === 300 || label.includes('5 小时额度')) return '5 小时';
+  if (bucket.windowMinutes) return `${bucket.windowMinutes} 分`;
+  return source?.provider === 'gemini' ? '' : label.replace(/^Codex · |^Grok · /i, '').replace(/额度$/, '').trim();
+}
+
+function PinnedQuotaGroup({platform, items, titleFor}) {
+  const available = items.filter(item => item.bucket);
+  const pendingCount = items.length - available.length;
+  return <span className="quota-pinned-group">
+    {available.map((item, index) => {
+      const {bucket} = item;
+      const percent = bucket.remainingPercent;
+      const level = percent == null ? undefined : percent < 5 ? 'danger' : percent < 20 ? 'warning' : 'normal';
+      const period = pinnedWindow(item);
+      return <span key={item.bucketId} className={`quota-pinned-item${bucket.stale ? ' is-stale' : ''}`} data-level={level} title={titleFor(item)}>
+        <span className="quota-pill-caption">
+          <span className="quota-pill-label" aria-hidden={index > 0}>{platform}</span>
+          {period && <span className="quota-pill-window">{period}</span>}
+        </span>
+        {percent != null && <span className="quota-pill-track" aria-hidden="true"><span className="quota-pill-fill" style={{width:`${percent}%`}}/></span>}
+        {percent != null ? <strong>{Math.round(percent)}%</strong> : <span className="quota-pill-detail">{bucketValue(bucket)}</span>}
+      </span>;
+    })}
+    {pendingCount > 0 && (available.length
+      ? <span className="quota-pending-note">另有 {pendingCount} 项待更新</span>
+      : <span className="quota-pinned-item"><span className="quota-pill-label">{platform}</span><span className="quota-pill-detail">{pendingCount > 1 ? `${pendingCount} 项待更新` : '待更新'}</span></span>)}
+  </span>;
+}
 export function QuotaSource({source,account,refreshing,onRefresh,actionLabel='刷新',pins,onPinChange}) {
   return <section className="quota-source" aria-busy={refreshing}><header><strong><span className="quota-provider-mark" data-provider={source.provider}>{source.provider==='codex'?'C':source.provider==='grok'?'G':'✦'}</span>{source.label}</strong><button type="button" disabled={refreshing} onClick={()=>onRefresh([source.sourceId])}>{refreshing?'读取中…':actionLabel}</button></header>
     <small>{account?.accountLabel || '当前本机登录'}{source.identityStatus==='unverified'&&!account?.accountLabel?.includes('身份未验证')?' · 身份未验证':''}</small>
@@ -27,6 +59,51 @@ export function QuotaSource({source,account,refreshing,onRefresh,actionLabel='�
     <small>{source.lastSuccessAt?`更新于 ${new Date(source.lastSuccessAt).toLocaleTimeString()}`:'尚无成功读取'}{source.nextAllowedAt>Date.now()?` · 自动重试 ${new Date(source.nextAllowedAt).toLocaleTimeString()}`:''}</small>
   </section>;
 }
+function quotaSummary(tightest) {
+  if (!tightest) return '额度待更新';
+  const provider = quotaProviderLabel(tightest.provider);
+  if (tightest.reached) return `${provider} · 额度组已到上限`;
+  const period = pinnedWindow({bucket:tightest, source:tightest});
+  return [provider, period, `剩 ${Math.round(tightest.remainingPercent)}%`].filter(Boolean).join(' · ');
+}
+
+export function QuotaRing({quota}) {
+  const occluded = useQuotaOccluded();
+  const id = useId();
+  const panel = useRef(null);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick(n => n + 1), 30000);
+    return () => clearInterval(timer);
+  }, []);
+  useLayoutEffect(() => {
+    const element = panel.current;
+    return () => { if (element?.matches(':popover-open')) element.hidePopover(); };
+  }, [occluded, Boolean(quota.snapshot)]);
+  if (occluded || !quota.snapshot?.sources.some(source => source.configured)) return null;
+  const {sources, refreshingSources} = quota.snapshot;
+  const {accounts, tightest} = quotaPresentation(sources, quota.snapshot.accounts);
+  const percent = tightest?.reached ? 0 : tightest?.remainingPercent;
+  const level = percent == null ? 'unknown' : percent < 5 ? 'danger' : percent < 20 ? 'warning' : 'normal';
+  const summary = quotaSummary(tightest);
+  return <>
+    <button className="quota-ring" type="button" popoverTarget={id} data-level={level}
+      title={summary} aria-label={`账号额度 · ${summary}`}>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle className="quota-ring-track" cx="12" cy="12" r="10"/>
+        {percent > 0 && <circle className="quota-ring-value" cx="12" cy="12" r="10" pathLength="100" strokeDasharray={`${percent} 100`} transform="rotate(-90 12 12)"/>}
+        <rect x="9" y="9" width="6" height="6" rx="1.3" transform="rotate(45 12 12)" fill="currentColor" opacity=".65"/>
+      </svg>
+    </button>
+    <div ref={panel} id={id} popover="auto" className="quota-panel quota-ring-panel" role="region" aria-label="账号额度详情">
+      <header className="quota-panel-heading"><strong>账号额度</strong><button className="quota-icon-button" type="button" popoverTarget={id} popoverTargetAction="hide" aria-label="收起额度面板"><X size={16}/></button></header>
+      {quota.error && <p role="status">{quota.error}</p>}
+      {sources.map(source => <QuotaSource key={source.sourceId} source={source} account={accounts.find(account => account.sourceId === source.sourceId)} refreshing={refreshingSources.includes(source.sourceId)} onRefresh={quota.refresh}/>)}
+      <footer className="quota-panel-footer"><button type="button" disabled={refreshingSources.length > 0} onClick={()=>quota.refresh()}><RefreshCw size={12}/>刷新全部</button></footer>
+    </div>
+  </>;
+}
+
 export default function QuotaFloat({quota,position='left',hidden=false}) {
   const occluded=useQuotaOccluded(),[open,setOpen]=useState(false),[,tick]=useState(0),[bottom,setBottom]=useState(null),root=useRef(null),trigger=useRef(null);
   const preferences=useQuotaPreferences(),[dragPoint,setDragPoint]=useState(null),[dragging,setDragging]=useState(false),[viewport,setViewport]=useState(()=>({width:window.innerWidth,height:window.innerHeight}));
@@ -101,10 +178,15 @@ export default function QuotaFloat({quota,position='left',hidden=false}) {
   const pinChange=(sourceId,bucketId,checked)=>setQuotaPreferences({pins:checked?[...pins,[sourceId,bucketId]]:pins.filter(p=>p[0]!==sourceId||p[1]!==bucketId)});
   const pinLabel=item=>item.source?.provider==='gemini'&&item.bucket?compactLabel(item.bucket.label):`${item.source?.provider==='grok'?'Grok':item.source?.provider==='codex'?'Codex':item.source?.provider==='gemini'?'Antigravity':'额度项'} · ${item.bucket?compactLabel(item.bucket.label).replace(/^codex · |^Grok · /i,''):'待更新'}`;
   const pinPlatform=item=>item.source?.provider==='codex'?'Codex':item.source?.provider==='grok'?'Grok':item.source?.provider==='gemini'?compactLabel(item.bucket?.label||'').includes('Claude / GPT')?'Claude/GPT':'Gemini':'额度项';
-  const pinWindow=item=>compactLabel(item.bucket?.label||'待更新').match(/每周额度|5 小时额度/)?.[0]||compactLabel(item.bucket?.label||'待更新').replace(/^codex · |^Grok · /i,'');
-  const pinWindowShort=item=>{const window=pinWindow(item);if(window==='每周额度')return '周';if(window==='5 小时额度')return '5h';if(item.source?.provider==='gemini'||!item.bucket||window==='待更新')return '';return window.replace(/额度$/,'').trim();};
+  const pinGroups = new Map();
+  for (const item of pinned) {
+    const platform = pinPlatform(item);
+    const key = JSON.stringify([item.sourceId, platform]);
+    if (!pinGroups.has(key)) pinGroups.set(key, {platform, items:[]});
+    pinGroups.get(key).items.push(item);
+  }
   const resetHint=bucket=>{if(!bucket?.resetsAt)return '';const ms=bucket.resetsAt-Date.now();if(ms<=0)return ' · 重置时间已到';const h=Math.floor(ms/3600000),m=Math.max(1,Math.round(ms%3600000/60000));return ` · ${h>=24?`${Math.floor(h/24)} 天 ${h%24} 小时`:h?`${h} 小时 ${m} 分`:`${m} 分钟`}后重置`;};
-  const pinShortLabel=item=>{const platform=pinPlatform(item),window=pinWindow(item);if(window==='每周额度')return `${platform}周`;if(window==='5 小时额度')return `${platform} 5h`;if(item.source?.provider==='gemini'||!item.bucket||window==='待更新')return platform;return `${platform} ${window.replace(/额度$/,'')}`.trim();};
+  const pinTitle=item=>`${pinLabel(item)} · ${bucketValue(item.bucket)}${resetHint(item.bucket)}${item.bucket?.stale?' · 待更新':''}`;
   const windowLabel=tightest?.windowMinutes===10080?'每周额度':tightest?.windowMinutes===300?'5 小时额度':tightest?.windowMinutes?`${Math.round(tightest.windowMinutes)} 分钟额度`:compactLabel(tightest?.label||'').match(/每周额度|5 小时额度/)?.[0]||'额度';
   const shortProvider=tightest?.provider==='gemini'?'Gemini':tightest?.provider==='grok'?'Grok':'Codex';
   const text=tightest?`${shortProvider} · ${tightest.reached?'额度组已到上限':`${windowLabel} · 剩 ${Math.round(tightest.remainingPercent)}%`}`:'额度待更新';
@@ -121,17 +203,9 @@ export default function QuotaFloat({quota,position='left',hidden=false}) {
       <footer className="quota-panel-footer">{pins.length?<button type="button" onClick={()=>setQuotaPreferences({pins:[]})}>恢复自动选择</button>:<span>未勾选时自动显示最紧张额度</span>}<button type="button" disabled={refreshingSources.length>0} onClick={()=>quota.refresh()}><RefreshCw size={12}/>刷新全部</button></footer></div>}
     <button ref={trigger} type="button" {...dragHandlers} className={`quota-capsule ${pins.length?'is-multi':tightest?.reached||tightest?.remainingPercent<5?'quota-danger':tightest?.remainingPercent<20?'quota-warning':''}`} aria-expanded={open} aria-controls="quota-float-panel" aria-label={`${pins.length?pinned.map(item=>`${pinLabel(item)} · ${bucketValue(item.bucket)}${item.bucket?.stale?' · 待更新':''}`).join('；'):text}${partial?' · 部分未更新':''}`} title="点击展开额度详情，拖动可调整位置" onClick={event=>{if(suppressClick.current&&event.detail>0){suppressClick.current=false;return;}suppressClick.current=false;setOpen(v=>!v);}}>
       {pins.length?<>
-        <span className="quota-pinned-items">{pinned.map((item,index)=>{
-          const percent=item.bucket?.remainingPercent, reached=percent===0, level=percent==null?null:reached||percent<5?'danger':percent<20?'warning':'normal';
-          const value=!item.bucket?'待更新':reached?'已满':percent!=null?`${Math.round(percent)}%`:bucketValue(item.bucket);
-          const platform=pinPlatform(item),continued=index>0&&pinPlatform(pinned[index-1])===platform;
-          return <span key={JSON.stringify([item.sourceId,item.bucketId])} className={`quota-pinned-item${item.bucket?.stale?' is-stale':''}${continued?' is-continued':''}`} data-level={level||undefined} title={`${pinLabel(item)} · ${bucketValue(item.bucket)}${resetHint(item.bucket)}${item.bucket?.stale?' · 待更新':''}`}>
-            <span className="quota-pill-label" data-short={pinShortLabel(item)}>{platform}</span>
-            <span className="quota-pill-window">{pinWindowShort(item)}</span>
-            <span className="quota-pill-track" aria-hidden="true">{percent!=null&&<span className="quota-pill-fill" style={{width:`${Math.max(0,Math.min(100,percent))}%`}}/>}</span>
-            <strong>{value}</strong>
-          </span>;
-        })}</span>
+        <span className="quota-pinned-items">{Array.from(pinGroups, ([key, group]) =>
+          <PinnedQuotaGroup key={key} platform={group.platform} items={group.items} titleFor={pinTitle}/>
+        )}</span>
       </>:<><GripVertical className="quota-grip" size={13}/><span className="quota-status-dot"/><span className="quota-capsule-text">{text}</span>{partial&&<span className="quota-partial-dot" title="部分未更新"/>}<ChevronDown size={13} className={open?'is-open':''}/></>}
     </button>
   </aside>;

@@ -1,5 +1,6 @@
 import { json, text, readJson, readImage, httpError } from './http.js';
 import { maxAttachmentBytes } from '../../shared/domain/agentWorkbench/attachments.js';
+import { serveVideo } from './videoResponse.js';
 
 export async function handleAgentWorkbenchRoute(service, req, res, url, access, tasks) {
   if (!/^\/api\/agent(?:\/|$)/.test(url.pathname)) return false;
@@ -14,24 +15,43 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if (p === '/workspaces' && method === 'GET') result = service.projects();
   else if (p === '/workspaces' && method === 'POST') result = await service.workspace(await body());
   else if (p === '/sessions' && method === 'GET') result = { sessions: service.list() };
+  else if (p === '/sessions/search' && method === 'GET') result = service.searchSessions(url.searchParams.get('q') || '', Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER));
   else if (p === '/sessions/events' && method === 'GET') {
     let closed = false;
-    const send = session => {
+    const send = (session, unreadChanged) => {
       if (closed || res.destroyed || !session) return;
       res.write(`data: ${JSON.stringify({ id: session.id, state: session.state, revision: session.revision, seq: session.seq })}\n\n`);
+      if (unreadChanged) {
+        const result = service.unreadResults(session.id)[0] || null;
+        res.write(`event: notification\ndata: ${JSON.stringify({ sessionId: session.id, result })}\n\n`);
+      }
       if (res.writableLength > 1024 * 1024) res.end();
     };
     const unsubscribe = service.subscribe(send);
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    res.write(`event: inbox\ndata: ${JSON.stringify(service.unreadResults())}\n\n`);
     for (const session of service.list()) send(session);
     const heartbeat = setInterval(() => { if (!closed && !res.destroyed) res.write(': heartbeat\n\n'); }, 15000);
     res.once('close', () => { if (closed) return; closed = true; clearInterval(heartbeat); unsubscribe(); });
     return true;
   }
   else if (p === '/sessions' && method === 'POST') result = service.createSession(await body());
+  else if (p === '/sessions/image' && method === 'POST') {
+    const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'];
+    result = await service.createImageSession(hasBody ? await body() : {});
+  }
   else if (p === '/wiki-template' && method === 'POST') result = await service.wikiTemplate(await body());
+  else if (p === '/learning-capability' && method === 'POST') result = await service.initializeLearning(await body());
+  else if ((match = /^\/learning-capability\/(\d+)\/clarify$/.exec(p)) && method === 'POST') result = await service.clarifyLearning(Number(match[1]), await body());
+  else if ((match = /^\/learning-capability\/(\d+)\/study$/.exec(p)) && method === 'POST') result = await service.studyLearning(Number(match[1]), await body());
+  else if ((match = /^\/learning-capability\/(\d+)\/activity$/.exec(p)) && method === 'GET') result = service.learningActivity(Number(match[1]));
+  else if ((match = /^\/learning-capability\/(\d+)\/approval$/.exec(p)) && method === 'POST') result = service.approveLearning(Number(match[1]), await body());
+  else if ((match = /^\/learning-capability\/(\d+)\/cancel$/.exec(p)) && method === 'POST') result = service.cancelLearning(Number(match[1]));
+  else if ((match = /^\/learning-capability\/(\d+)\/restart$/.exec(p)) && method === 'POST') result = service.restartLearning(Number(match[1]), await body());
+  else if ((match = /^\/learning-capability\/(\d+)$/.exec(p)) && method === 'PATCH') result = service.updateLearningStep(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)$/.exec(p)) && method === 'PATCH') result = service.configureSession(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)$/.exec(p)) && method === 'GET') result = service.detail(Number(match[1]));
+  else if ((match = /^\/sessions\/(\d+)\/read$/.exec(p)) && method === 'PUT') result = service.markResultRead(Number(match[1]), (await body())?.seq);
   else if ((match = /^\/sessions\/(\d+)\/turns$/.exec(p)) && method === 'POST') result = service.submit(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)\/resume$/.exec(p)) && method === 'POST') result = await service.resume(Number(match[1]));
   else if ((match = /^\/sessions\/(\d+)\/policy$/.exec(p)) && method === 'PUT') result = await service.policy(Number(match[1]), await body());
@@ -64,10 +84,23 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if ((match = /^\/tasks\/(\d+)\/(reconcile|reexecute)$/.exec(p)) && method === 'POST') {
     const sessionId = Number(url.searchParams.get('sessionId')); result = await tasks[match[2]](Number(match[1]), sessionId, await body());
   }
+  else if ((match = /^\/artifacts\/(\d+)\/video$/.exec(p)) && method === 'POST') {
+    result = tasks.submitVideo(Number(match[1]), Number(url.searchParams.get('sessionId')), await body());
+  }
   else if ((match = /^\/artifacts\/(\d+)(\/content)?$/.exec(p)) && method === 'GET') {
     const sessionId = Number(url.searchParams.get('sessionId'));
     if (!match[2]) result = tasks.artifact(Number(match[1]), sessionId);
-    else { const value = await tasks.content(Number(match[1]), sessionId); res.setHeader('x-content-type-options', 'nosniff'); const mimeType = value.artifact.type === 'file' && value.artifact.mimeType !== 'application/pdf' ? 'application/octet-stream' : value.artifact.mimeType; text(res, 200, value.bytes, mimeType); return true; }
+    else {
+      const artifact = tasks.artifact(Number(match[1]), sessionId);
+      if (artifact.type === 'video') await serveVideo(req, res, await tasks.openVideo(artifact));
+      else {
+        const value = await tasks.content(artifact.id, sessionId);
+        res.setHeader('x-content-type-options', 'nosniff');
+        const mimeType = artifact.type === 'file' && artifact.mimeType !== 'application/pdf' ? 'application/octet-stream' : artifact.mimeType;
+        text(res, 200, value.bytes, mimeType);
+      }
+      return true;
+    }
   }
   else if ((match = /^\/artifacts\/(\d+)\/wiki$/.exec(p)) && method === 'POST') result = await tasks.saveToWiki(Number(match[1]), Number(url.searchParams.get('sessionId')));
   else if ((match = /^\/turns\/(\d+)\/cancel$/.exec(p)) && method === 'POST') result = await service.cancel(Number(match[1]));

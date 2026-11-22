@@ -3,6 +3,7 @@ export const turnStates = ['queued', 'running', 'awaiting_approval', 'cancelling
 export const taskStates = ['queued', 'dispatching', 'running', 'succeeded', 'failed', 'cancelled', 'unknown'];
 export const approvalStates = ['pending', 'approved', 'rejected', 'expired'];
 export const activeTurnStates = new Set(['queued', 'running', 'awaiting_approval', 'cancelling']);
+export const usesImageTask = engine => engine === 'grok-build' || engine === 'codex-direct';
 export function agentError(code, message, statusCode = 400, stateKnown = true) {
   return Object.assign(new Error(message), { code, statusCode, stateKnown, retryable: false });
 }

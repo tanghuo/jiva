@@ -8,6 +8,64 @@ import { createServer, chromium, fetch } from '../helpers/authenticatedServer.js
 import { resolveBrowserPath } from '../resolveBrowserPath.js';
 
 const executablePath = resolveBrowserPath();
+test('sidebar search opens the matching turn from a same-title chat and restores the list when cleared', { timeout: 30000, skip: !executablePath }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-session-search-'));
+  let app, browser;
+  t.after(async () => { await browser?.close(); await app?.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
+  app = await createServer({ port: 0, dataDir: root, async openWorkbenchEngine(_settings, callbacks) {
+    return { sessionId: 'search-test', version: 'test', capabilities: {}, cancel() {}, async close() {}, async prompt(text, delivery) {
+      delivery('attempted');
+      await callbacks.onEvent('message.delta', { text: text === '相同标题' ? '独有的搜索词在这里。' : '后续内容\n\n'.repeat(100) });
+      return { stopReason: 'end_turn' };
+    } };
+  } });
+  browser = await chromium.launch({ executablePath, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(7000);
+  await stubWorkbenchModels(page);
+  await page.goto(app.url + '#workbench');
+  async function send(text) {
+    await page.getByLabel('任务内容').fill(text);
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await page.locator('.workbench-markdown').filter({ hasText: text === '相同标题' ? '独有的搜索词' : '后续内容' }).waitFor();
+    await page.getByRole('button', { name: '发送', exact: true }).waitFor();
+  }
+  await send('相同标题');
+  const targetUrl = page.url();
+  await send('另一轮');
+  const sessions = await (await fetch(new URL('/api/agent/sessions', app.url))).json();
+  const duplicate = await fetch(new URL('/api/agent/sessions', app.url), { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId: sessions.sessions[0].workspaceId, title: '相同标题', engine: 'grok-build' }) });
+  assert.equal(duplicate.ok, true);
+  await page.goto(app.url + '#workbench');
+  await page.reload();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const toggle = page.getByRole('button', { name: '切换会话列表' });
+  await toggle.click();
+  const input = page.getByRole('searchbox', { name: '搜索聊天内容' });
+  await input.fill('从未出现的内容');
+  await page.getByText('没有找到匹配的会话').waitFor();
+  await input.fill('搜索词');
+  const result = page.getByRole('group', { name: '会话搜索结果' }).getByRole('button');
+  await result.waitFor();
+  assert.match(await result.innerText(), /相同标题[\s\S]*助手/);
+  assert.equal(await result.locator('mark').innerText(), '搜索词');
+  await result.click();
+  await page.locator('.workbench-markdown').filter({ hasText: '后续内容' }).waitFor();
+  assert.equal(page.url(), targetUrl);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  await page.waitForFunction(() => {
+    const view = document.querySelector('.workbench-scroll');
+    const first = document.querySelector('.workbench-turn');
+    return first && Math.abs(first.getBoundingClientRect().top - view.getBoundingClientRect().top) < 50
+      && view.scrollHeight > view.clientHeight * 2;
+  });
+  await toggle.click();
+  await input.press('Escape');
+  assert.equal(await page.locator('.workbench-recent').count(), 2);
+  assert.equal(await result.count(), 0);
+});
+
 test('workbench renders markdown in a centered neutral surface and keeps mobile navigation usable', { timeout: 30000, skip: !executablePath }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wiki-workbench-surface-'));
   let app, browser;
@@ -34,7 +92,7 @@ test('workbench renders markdown in a centered neutral surface and keeps mobile 
   await page.locator('.workbench-markdown strong').filter({ hasText: 'Markdown 展示示例' }).waitFor();
   await page.getByRole('button', { name: '发送', exact: true }).waitFor();
   assert.match(await page.locator('.workbench-markdown pre code').innerText(), /console.log/);
-  assert.equal(await page.getByRole('complementary', { name: '会话详情' }).count(), 1, 'the session panel is always the right column');
+  assert.equal(await page.locator('.workbench-layout > .agent-shell-resources').count(), 0, 'the conversation uses the full width when there is no resource panel');
   assert.equal(await page.locator('input[type=file]').isVisible(), false);
   const composer = await page.locator('.workbench-composer').boundingBox();
   const transcript = await page.locator('.workbench-timeline').boundingBox();

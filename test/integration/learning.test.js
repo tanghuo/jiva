@@ -1,0 +1,271 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { initDb } from '../../src/server/data/sqlite.js';
+import { createElementRepository } from '../../src/server/data/elementRepository.js';
+import { createAgentWorkbenchRepository } from '../../src/server/data/agentWorkbenchRepository.js';
+import { createAgentWikiRepository } from '../../src/server/data/agentWikiRepository.js';
+import { createAgentTools } from '../../src/server/application/agentTools/service.js';
+import { createWikiTemplate } from '../../src/server/application/agentWorkbench/wikiTemplate.js';
+import { learningContext } from '../../src/server/application/agentWorkbench/learningContext.js';
+import { createAgentWorkbenchService } from '../../src/server/application/agentWorkbench/service.js';
+import { createLearningTopic, learningDecision, learningClarification } from '../helpers/learning.js';
+import { createLearningCapabilities } from '../../src/server/application/agentWorkbench/learningCapabilities.js';
+import { learningModel } from '../../src/shared/domain/learning.js';
+
+test('clarification persists question/answer turns, resumes without duplicate calls and only then unlocks learning', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), source = wiki.createText({ body: '我想学习adjust', tags: [] });
+  const followup = { ...learningClarification, title: '学习移动归因工具', question: '你希望先理解原理，还是完成一次接入实践？', options: ['理解原理', '接入实践'] };
+  const decisions = [learningClarification, followup, learningDecision];
+  let calls = 0;
+  const make = () => createLearningCapabilities({ wiki, cwd: '.', executionConfig: () => ({}), analyze: async ({ prompt, model, onRequest }) => {
+    assert.equal(typeof onRequest, 'function');
+    assert.equal(model, learningModel);
+    if (calls > 0) assert.match(prompt, /移动归因工具/);
+    if (calls > 1) assert.match(prompt, /先理解原理/);
+    return { text: JSON.stringify(decisions[calls++]) };
+  } });
+  let service = make(); t.after(() => service.close());
+  const first = await service.initialize({ elementId: source.id, requestKey: 'clarification-initialize' });
+  assert.equal(first.element.body, source.body); assert.equal(first.element.capabilities.learning.status, 'clarifying');
+  assert.deepEqual(first.element.capabilities.learning.steps, []);
+  assert.throws(() => learningContext(wiki, source.id), { code: 'LEARNING_NEEDS_CLARIFICATION' });
+  const template = createWikiTemplate({ wiki, repo: { findTemplate() { return null; } } });
+  await assert.rejects(template({ requestKey: 'premature-learning-draft', learningId: source.id, sourceIds: [source.id] }), { code: 'LEARNING_INLINE_ONLY' });
+  const answer = { elementId: source.id, requestKey: 'clarification-first-answer', revision: 1, answer: '移动归因工具' };
+  const second = await service.clarify(answer);
+  assert.equal(second.element.capabilities.learning.revision, 2);
+  assert.deepEqual(second.element.capabilities.learning.conversation.map(message => message.role), ['agent', 'user', 'agent']);
+  await service.close(); service = make();
+  assert.equal((await service.clarify(answer)).element.capabilities.learning.revision, 2); assert.equal(calls, 2);
+  await assert.rejects(service.clarify({ ...answer, answer: '英文单词' }), { code: 'REQUEST_CONFLICT' });
+  await assert.rejects(service.clarify({ ...answer, requestKey: 'stale-window-answer' }), { code: 'CLARIFICATION_CHANGED' });
+  const ready = await service.clarify({ elementId: source.id, requestKey: 'clarification-second-answer', revision: 2, answer: '先理解原理，没有开发基础，先按通用入门路径学习' });
+  assert.equal(ready.element.capabilities.learning.status, 'ready'); assert.equal(ready.element.capabilities.learning.conversation.length, 5);
+  assert.match(learningContext(wiki, source.id), /先理解原理/);
+  assert.equal(wiki.get(source.id).body, source.body);
+});
+
+test('a failed or stale clarification leaves the saved question and conversation untouched', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), source = wiki.createText({ body: '我想学习一个新工具', tags: [] });
+  let respond, fail = false;
+  const service = createLearningCapabilities({ wiki, cwd: '.', executionConfig: () => ({}), analyze: async () => {
+    if (fail) throw new Error('mock network error');
+    return new Promise(resolve => { respond = value => resolve({ text: JSON.stringify(value) }); });
+  } }); t.after(() => service.close());
+  const initial = service.initialize({ elementId: source.id, requestKey: 'stale-clarify-initialize' }); respond(learningClarification); await initial;
+  const input = { elementId: source.id, requestKey: 'stale-clarify-answer', revision: 1, answer: '英文单词' };
+  const pending = service.clarify(input);
+  wiki.update(source.id, { body: '我想学习英语', tags: [] }); respond(learningDecision);
+  await assert.rejects(pending, { statusCode: 409 });
+  assert.equal(wiki.get(source.id).capabilities.learning.conversation.length, 1);
+  fail = true;
+  await assert.rejects(service.clarify(input), /mock network error/);
+  assert.equal(wiki.get(source.id).capabilities.learning.revision, 1);
+});
+
+test('in-element study preserves memory across calls and restarts without creating workbench sessions', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), topic = createLearningTopic(wiki), prompts = [];
+  const reference = wiki.createText({ body: '课程资料：先区分用户来源和用户行为', tags: [] });
+  wiki.relate(topic.id, reference.id, 'related', '参考了');
+  const repo = createAgentWorkbenchRepository(db), chatsBefore = repo.list().length;
+  const make = () => createLearningCapabilities({ wiki, cwd: '.', executionConfig: () => ({}), analyze: async ({ prompt, model, schema, onRequest }) => {
+    assert.equal(typeof onRequest, 'function');
+    assert.equal(model, learningModel); assert.ok(schema.properties.reply);
+    prompts.push(prompt);
+    return { text: JSON.stringify({ reply: '请用自己的话解释来源与行为的区别。', memory: `累计学习记录 ${prompts.length}：用户尚未实际接入 SDK。`, next: '等待用户作答' }) };
+  } });
+  let service = make(); t.after(() => service.close());
+  const firstInput = { elementId: topic.id, requestKey: 'inline-study-first', revision: 1, mode: 'learn' };
+  const first = await service.study(firstInput);
+  assert.equal(first.element.capabilities.learning.studyConversation.length, 2);
+  assert.equal(first.element.body, topic.body); assert.deepEqual(first.element.tags, topic.tags);
+  assert.match(prompts[0], /课程资料/);
+  await service.close(); service = make();
+  await service.study(firstInput); assert.equal(prompts.length, 1);
+  await assert.rejects(service.study({ ...firstInput, mode: 'practice' }), { code: 'REQUEST_CONFLICT' });
+  const second = await service.study({ elementId: topic.id, requestKey: 'inline-study-answer', revision: 2, mode: 'message', answer: '来源是用户从哪里来，行为是用户做了什么' });
+  assert.match(prompts[1], /累计学习记录 1/);
+  assert.match(prompts[1], /请用自己的话解释来源与行为/);
+  assert.match(prompts[1], /用户从哪里来/);
+  assert.equal(second.element.capabilities.learning.studyConversation.length, 4);
+  assert.equal(second.element.capabilities.learning.steps[0].done, false);
+  assert.equal(second.element.capabilities.learning.next, '等待用户作答');
+  assert.equal(repo.list().length, chatsBefore);
+  await assert.rejects(service.study({ ...firstInput, requestKey: 'inline-study-stale-window' }), { code: 'LEARNING_CHANGED' });
+  assert.equal(prompts.length, 2);
+});
+
+test('in-element study rejects unclarified topics and never saves failed or stale responses', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), topic = createLearningTopic(wiki);
+  const unresolved = wiki.createText({ body: '我想学习一个工具', tags: [] });
+  wiki.enableLearning(unresolved.id, unresolved, { status: 'clarifying', title: '待澄清', goal: '', next: '', steps: [], conversation: [] });
+  let calls = 0, respond;
+  const service = createLearningCapabilities({ wiki, cwd: '.', executionConfig: () => ({}), analyze: async () => {
+    calls++; return new Promise(resolve => { respond = value => resolve({ text: value }); });
+  } }); t.after(() => service.close());
+  await assert.rejects(service.study({ elementId: unresolved.id, requestKey: 'study-needs-clarify', revision: 1, mode: 'learn' }), { code: 'LEARNING_NEEDS_CLARIFICATION' });
+  assert.equal(calls, 0);
+  const input = { elementId: topic.id, requestKey: 'study-stale-response', revision: 1, mode: 'practice' };
+  const stale = service.study(input);
+  wiki.updateLearningStep(topic.id, { revision: 1, index: 0, done: true });
+  respond(JSON.stringify({ reply: '一道练习', memory: '尚未作答', next: '等待回答' }));
+  await assert.rejects(stale, { statusCode: 409 });
+  assert.equal(wiki.get(topic.id).capabilities.learning.studyConversation, undefined);
+  const invalid = service.study({ ...input, requestKey: 'study-invalid-response', revision: 2 }); respond('not json');
+  await assert.rejects(invalid, { code: 'INVALID_STUDY_RESULT' });
+  assert.equal(wiki.get(topic.id).capabilities.learning.revision, 2);
+});
+
+test('learning exposes native activity and approvals in the element, supports cancellation and fences restart', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), topic = createLearningTopic(wiki);
+  let started;
+  const entered = () => new Promise(resolve => { started = resolve; });
+  const service = createLearningCapabilities({ wiki, cwd: '.', executionConfig: () => ({}), analyze: async ({ onEvent, onRequest }) => {
+    onEvent('tool.updated', { id: 'search-1', kind: 'webSearch', title: 'Adjust 官方资料', status: 'running' });
+    const decision = onRequest('engine/native_approval', { kind: 'native.command', command: 'fixture command', cwd: '.' });
+    started();
+    const allowed = await decision;
+    assert.equal(allowed, false);
+    onEvent('tool.updated', { id: 'search-1', status: 'completed' });
+    return { text: JSON.stringify({ reply: '完整讲解', memory: '只有模型讲解，没有用户作答', next: '继续讲下一节' }) };
+  } }); t.after(() => service.close());
+  let waiting = entered();
+  const input = { elementId: topic.id, revision: 1, requestKey: 'inline-approval-first', mode: 'topic', stepIndex: 0 };
+  const pending = service.study(input); await waiting;
+  const status = service.activity(topic.id);
+  assert.equal(status.active, true); assert.equal(status.events[0].kind, 'webSearch');
+  assert.equal(status.approval.operation.command, 'fixture command');
+  assert.throws(() => service.restart(topic.id, { revision: 1 }), { code: 'LEARNING_BUSY' });
+  assert.throws(() => service.approve(topic.id, { approvalId: 'another-window', allow: true }), { code: 'APPROVAL_CHANGED' });
+  service.approve(topic.id, { approvalId: status.approval.id, allow: false });
+  const first = await pending;
+  assert.equal(service.activity(topic.id).active, false);
+  assert.equal(first.element.capabilities.learning.lessons[0].messageIndex, 1);
+  assert.ok(first.element.capabilities.learning.steps.every(step => !step.done));
+  await assert.rejects(service.study({ ...input, stepIndex: 1 }), { code: 'REQUEST_CONFLICT' });
+  assert.throws(() => service.restart(topic.id, { revision: 1 }), { statusCode: 409 });
+  waiting = entered();
+  const cancelled = service.study({ ...input, revision: 2, requestKey: 'inline-cancel-second' });
+  const rejected = assert.rejects(cancelled, /学习已停止/);
+  await waiting; service.cancel(topic.id); await rejected;
+  assert.equal(wiki.get(topic.id).capabilities.learning.studyConversation.length, 2);
+  const reset = service.restart(topic.id, { revision: 2 });
+  assert.equal(reset.body, topic.body); assert.deepEqual(reset.tags, topic.tags);
+  assert.equal(reset.capabilities, undefined);
+  assert.equal(service.restart(topic.id, { revision: 2 }).capabilities, undefined);
+});
+
+test('intent is checked before granting a capability; duplicates, changed sources and competing progress edits are handled', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db);
+  const source = wiki.createText({ body: '我想学习 Adjust 的归因和埋点', tags: [] });
+  let calls = 0, respond;
+  const initialization = createLearningCapabilities({ wiki, cwd: '.', executionConfig: () => ({}), analyze: async options => {
+    calls++; assert.equal(options.model, learningModel); assert.equal(options.images.length, 0);
+    assert.match(options.prompt, /我想学习 Adjust/);
+    return new Promise(resolve => { respond = value => resolve({ text: JSON.stringify(value) }); });
+  } });
+  t.after(() => initialization.close());
+  assert.equal(wiki.get(source.id).capabilities, undefined);
+  const input = { elementId: source.id, requestKey: 'learning-grant-one' };
+  const first = initialization.initialize(input), duplicate = initialization.initialize(input);
+  await assert.rejects(initialization.initialize({ ...input, requestKey: 'learning-grant-competing' }), { code: 'LEARNING_BUSY' });
+  respond({ accepted: false, reason: '未表达明确的学习意愿' });
+  assert.equal((await first).accepted, false); await duplicate;
+  assert.equal(calls, 1); assert.equal(wiki.get(source.id).capabilities, undefined);
+  const stale = initialization.initialize({ ...input, requestKey: 'learning-grant-stale' });
+  wiki.update(source.id, { body: '这是一段普通摘录', tags: [] }); respond(learningDecision);
+  await assert.rejects(stale, { statusCode: 409 }); assert.equal(wiki.get(source.id).capabilities, undefined);
+  wiki.update(source.id, { body: source.body, tags: [] });
+  const accepted = initialization.initialize({ ...input, requestKey: 'learning-grant-accepted' }); respond(learningDecision);
+  const result = await accepted;
+  assert.equal(result.element.id, source.id); assert.equal(result.element.body, source.body); assert.deepEqual(result.element.tags, []);
+  assert.equal(result.element.capabilities.learning.revision, 1);
+  const saved = wiki.updateLearningStep(source.id, { revision: 1, index: 0, done: true });
+  assert.equal(saved.capabilities.learning.steps[0].done, true);
+  assert.throws(() => wiki.updateLearningStep(source.id, { revision: 1, index: 1, done: true }), { statusCode: 409 });
+  assert.equal(wiki.get(source.id).capabilities.learning.steps[1].done, false);
+  await initialization.initialize({ ...input, requestKey: 'learning-grant-again' }); assert.equal(calls, 3);
+  wiki.trash(source.id); wiki.restore(source.id);
+  assert.equal(wiki.get(source.id).capabilities.learning.steps[0].done, true);
+  wiki.trash(source.id); wiki.purge(source.id);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM element_capabilities').get().n, 0);
+});
+
+test('accepted learning records stay in the topic space and become shared context; pending and trashed records do not', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), repo = createAgentWorkbenchRepository(db), memory = createAgentWikiRepository(db);
+  const space = wiki.spaces.create({ name: '学习', color: '#6B7C93' });
+  const topic = createLearningTopic(wiki, { spaceId: space.id });
+  const workspace = repo.createWorkspace({ kind: 'scratch', path: 'fixture', userPath: 'fixture', identity: 'fixture' });
+  const session = repo.createSession({ workspaceId: workspace.id, engine: 'fixture', policy: {} });
+  const turn = repo.startTurn(repo.queueTurn(session.id, 'learning-record', { text: 'fixture' }).id);
+  const tools = createAgentTools({ wiki, repo: memory, tasks: {} });
+  const call = tools.forTurn({ sessionId: session.id, turnId: turn.id, assertLive() {}, onResourceWait() {} });
+  await call({ name: 'wiki_read', input: { elementId: topic.id } });
+  const proposal = await call({ name: 'wiki_propose', input: { requestKey: 'learning-record-proposal', proposal: { kind: 'create_text', body: '实测证据：正确解释了归因窗口；下次分析回调', tags: ['学习记录'], sourceIds: [topic.id], reason: '本次练习记录' } } });
+  assert.doesNotMatch(learningContext(wiki, topic.id), /实测证据/);
+  const accepted = tools.decideProposal(proposal.id, session.id, { requestKey: 'accept-record', decision: 'accept' });
+  const note = wiki.get(accepted.result.elementId);
+  assert.equal(note.spaceId, space.id);
+  assert.match(learningContext(wiki, topic.id), /实测证据/);
+  wiki.update(note.id, { body: '修正证据：还需复习窗口', tags: note.tags });
+  assert.match(learningContext(wiki, topic.id), /修正证据/);
+  assert.doesNotMatch(learningContext(wiki, topic.id), /实测证据/);
+  wiki.trash(note.id); assert.doesNotMatch(learningContext(wiki, topic.id), /修正证据/);
+  wiki.update(topic.id, { body: topic.body, tags: ['任意标签'] });
+  assert.match(learningContext(wiki, topic.id), /学习/);
+  wiki.trash(topic.id);
+  assert.throws(() => learningContext(wiki, topic.id), { statusCode: 404 });
+});
+
+test('legacy learning draft requests cannot create a general chat or workspace', async t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), repo = createAgentWorkbenchRepository(db), memory = createAgentWikiRepository(db);
+  const topic = createLearningTopic(wiki);
+  const reference = wiki.createText({ body: '额外的官方资料摘录', tags: ['资料'] });
+  const workspace = repo.createWorkspace({ kind: 'scratch', path: 'fixture', userPath: 'fixture', identity: 'fixture' });
+  const tools = createAgentTools({ wiki, repo: memory, tasks: {} });
+  const create = createWikiTemplate({ repo, wiki, tools, tasks: {}, workspace: async () => { assert.fail('Learning must not create a workspace'); }, createSession: () => { assert.fail('Learning must not create a chat'); } });
+  const input = { requestKey: 'learning-draft', learningId: topic.id, learningMode: 'practice', sourceIds: [topic.id, reference.id], text: '先出题' };
+  await assert.rejects(create(input), { code: 'LEARNING_INLINE_ONLY' });
+  await assert.rejects(create({ ...input, learningMode: 'review' }), { code: 'LEARNING_INLINE_ONLY' });
+  assert.equal(repo.list().length, 0);
+});
+
+test('each native turn and a service restart read the latest shared element memory', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wiki-learning-'));
+  t.after(async () => { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('wiki-learning-')); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const wiki = createElementRepository(db), repo = createAgentWorkbenchRepository(db), seen = [];
+  const tools = createAgentTools({ wiki, repo: createAgentWikiRepository(db), tasks: {} });
+  const topic = createLearningTopic(wiki);
+  const note = wiki.createText({ body: '第一次记录', tags: ['学习记录'] });
+  wiki.relate(topic.id, note.id, 'related', '学习记录');
+  const make = () => createAgentWorkbenchService({ repo, wiki, tools, tasks: {}, codexVerified: true, applicationToolsVerified: true, dataDir: root, executionConfig: () => ({}), async openEngine(settings, callbacks) {
+    assert.equal(settings.codexCli.model, learningModel);
+    assert.equal(callbacks.restricted, undefined);
+    assert.equal(callbacks.webSearch, true);
+    return { sessionId: 'synthetic', version: 'synthetic', capabilities: {}, cancel() {}, async close() {}, async prompt(text) {
+      seen.push(text);
+      await callbacks.onEvent('message.completed', { messageId: 'answer', phase: 'final_answer', text: JSON.stringify({ reply: '课程讲解', memory: '仅提供讲解，尚无用户作答', next: '继续讲下一节' }) });
+      return { stopReason: 'end_turn' };
+    } };
+  } });
+  let service = await make(); t.after(() => service.close());
+  const send = key => service.studyLearning(topic.id, { requestKey: `learning-turn-${key}`, revision: wiki.get(topic.id).capabilities.learning.revision, mode: 'learn' });
+  await send('first'); assert.match(seen[0], /第一次记录/);
+  wiki.update(note.id, { body: '最新学习证据', tags: note.tags });
+  await send('second'); assert.match(seen[1], /最新学习证据/); assert.doesNotMatch(seen[1], /第一次记录/);
+  await service.close(); service = await make();
+  await send('third'); assert.match(seen[2], /最新学习证据/);
+  assert.equal(repo.list().length, 0);
+});

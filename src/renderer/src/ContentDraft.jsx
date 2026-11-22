@@ -44,7 +44,7 @@ export default function ContentDraft({ entry, index, single = false, busy, savin
       <p><span>{entry.file.name}</span><small>{video ? `${(entry.file.size / 1024 / 1024).toFixed(1)} MiB` : `${(entry.file.size / 1024).toFixed(1)} KB`}</small></p></div>
       : <><div className="wiki-draft-text-tools" role="group" aria-label="文字显示方式"><button type="button" aria-pressed={!entry.preview} onClick={() => onChange({ preview: false })}>编辑</button><button type="button" aria-pressed={Boolean(entry.preview)} onClick={() => onChange({ preview: true })}>预览</button></div>
         {entry.loading ? <p role="status">正在读取文件…</p> : entry.preview ? <div className="wiki-draft-markdown" role="region" aria-label="Markdown 预览"><Suspense fallback={<p role="status">正在加载预览…</p>}><MarkdownPreview>{entry.body || "暂无内容"}</MarkdownPreview></Suspense></div> : <textarea id={`draft-${entry.key}`} aria-label="文字" rows={single ? 12 : 3} maxLength={maxElementBody} value={entry.body} disabled={disabled} autoFocus
-        placeholder="输入文字或 Markdown，也可粘贴图片、视频、MD 文件…" onChange={(event) => onChange({ body: event.target.value, error: "", importError: false })} />}</>}
+        placeholder="输入文字或 Markdown…" onChange={(event) => onChange({ body: event.target.value, error: "", importError: false })} />}</>}
     {(!single || entry.tags.tags.length > 0 || entry.tags.draft) && <details className="wiki-draft-tags" onToggle={(event) => setShowTags(event.currentTarget.open)}>
       <summary>单独加标签{entry.tags.tags.length ? ` · ${entry.tags.tags.join("、")}` : ""}</summary>
       {showTags && <TagInput label="此项标签" value={entry.tags} disabled={disabled} onChange={(tags) => onChange({ tags, error: "" })} />}

@@ -51,7 +51,7 @@ test("list cards show successful copies and refresh with the default sorting", o
   assert.equal(await card.locator(".wiki-card-copy-count").count(), 0);
   await card.getByRole("button", { name: `打开内容：${element.body}`, exact: true }).click();
   await Promise.all([
-    page.waitForResponse((response) => response.url().endsWith(`/elements/${element.id}/usage`) && response.ok()),
+    page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/elements/${element.id}/usage`) && response.ok()),
     page.getByRole("button", { name: "复制文字", exact: true }).click(),
   ]);
   await page.getByRole("region", { name: "内容详情", exact: true }).getByRole("button", { name: "返回", exact: true }).click();
@@ -216,7 +216,7 @@ test("text editor protects unsaved changes, rejects blank body and retains draft
   const discard = page.getByRole("dialog", { name: "放弃内容修改？", exact: true });
   await discard.getByRole("button", { name: "继续编辑", exact: true }).click();
   assert.equal(await text.inputValue(), "待保存的新正文");
-  const route = `**/api/elements/${note.id}`;
+  const route = new RegExp(`/api/elements/${note.id}(?:\\?|$)`);
   await page.route(route, (request) => request.request().method() === "PATCH"
     ? request.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "保存测试失败" }) }) : request.continue());
   await editor.getByRole("button", { name: "保存", exact: true }).click();
@@ -359,7 +359,7 @@ test("text similarity scan queues existing content and text stacks follow usage,
   await dialog.getByRole("button", { name: `打开内容：${variant.body}`, exact: true }).click();
   for (let i = 0; i < 3; i++) {
     await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith(`/elements/${variant.id}/usage`) && r.ok()),
+      page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/elements/${variant.id}/usage`) && r.ok()),
       page.getByRole("button", { name: "复制文字", exact: true }).click(),
     ]);
   }
@@ -536,7 +536,7 @@ test("detail navigation keeps the current image until data and the next original
   const dataGate = new Promise((resolve) => { releaseData = resolve; });
   const imageGate = new Promise((resolve) => { releaseImage = resolve; });
   t.after(() => { releaseData(); releaseImage(); });
-  await page.route(`**/api/elements/${nextImage.id}`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${nextImage.id}(?:\\?|$)`), async (route) => {
     dataRequests++;
     if (fail) return route.fulfill({ status: 503, json: { error: "详情暂不可用" } });
     await dataGate;
@@ -610,7 +610,7 @@ test("returning to the list cancels a pending detail navigation", options, async
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   t.after(() => release());
-  await page.route(`**/api/elements/${target.id}`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${target.id}(?:\\?|$)`), async (route) => {
     await gate;
     await route.continue();
   });
@@ -1279,7 +1279,7 @@ test("Trash supports selected permanent deletion, cancellation and clearing outs
   await page.getByRole("textbox", { name: "搜索内容" }).fill("没有匹配");
   await page.getByRole("heading", { name: "没有找到相关内容" }).waitFor();
   await page.getByRole("button", { name: "清空回收站", exact: true }).click();
-  await dialog.getByText(/包括还没加载/).waitFor();
+  await dialog.getByText(/包括被筛选隐藏和还未加载的内容/).waitFor();
   await dialog.getByPlaceholder("永久删除").fill("永久删除");
   await dialog.getByRole("button", { name: "清空回收站", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
@@ -1298,6 +1298,33 @@ async function sendImageEvent(page, type, bytes, name) {
     return target.dispatchEvent(event);
   }, { type, bytes: [...bytes], name });
 }
+
+test("Enter saves a newly pasted image and keeps text and tag editing local", options, async (t) => {
+  const { page, app } = await setup(t);
+  const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#884422" } }).png().toBuffer();
+  await sendImageEvent(page, "paste", image, "回车保存.png");
+  const dialog = page.getByRole("dialog", { name: "添加内容", exact: true });
+  await dialog.getByRole("img", { name: "回车保存.png", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "保存", exact: true }).evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  const result = await (await fetch(new URL("api/elements", app.url))).json();
+  assert.equal(result.elements.length, 1);
+  assert.equal(result.elements[0].image.originalName, "回车保存.png");
+
+  await page.locator(".wiki-page-header").getByRole("button", { name: "添加内容", exact: true }).click();
+  const text = dialog.getByRole("textbox", { name: "文字", exact: true });
+  assert.equal(await text.evaluate(node => node === document.activeElement), true);
+  await text.fill("第一行");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("第二行");
+  assert.equal(await text.inputValue(), "第一行\n第二行");
+  await dialog.getByLabel("本次标签", { exact: true }).fill("回车标签");
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "移除标签：回车标签", exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "放弃未保存内容？", exact: true }).count(), 0);
+  assert.equal((await (await fetch(new URL("api/elements", app.url))).json()).elements.length, 1);
+});
 
 for (const missingPaste of [false, true]) test(`Ctrl+V opens image drafts before and after saving with ${missingPaste ? "missing" : "native"} paste events`, options, async (t) => {
   const { page } = await setup(t, { realClipboard: true });
@@ -1567,7 +1594,7 @@ test("Deletion lives behind bulk management, handles partial failures and undoes
   await fetch(new URL("api/relations", app.url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ leftId: image.id, rightId: note.id }) });
   await page.reload();
   let calls = 0;
-  await page.route(`**/api/elements/${image.id}`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${image.id}(?:\\?|$)`), async (route) => {
     if (route.request().method() === "DELETE" && ++calls === 1) return route.fulfill({ status: 500, json: { error: "模拟删除失败" } });
     return route.continue();
   });
@@ -1609,7 +1636,7 @@ test("Deletion lives behind bulk management, handles partial failures and undoes
   assert.equal((await fetch(new URL(`api/elements/${note.id}`, app.url))).status, 404);
   assert.equal((await fetch(new URL(image.image.url, app.url))).status, 404);
   let failRestore = true;
-  await page.route(`**/api/elements/${image.id}/restore`, (route) => {
+  await page.route(new RegExp(`/api/elements/${image.id}/restore(?:\\?|$)`), (route) => {
     if (failRestore) { failRestore = false; return route.fulfill({ status: 500, json: { error: "模拟恢复失败" } }); }
     return route.continue();
   });
@@ -1812,7 +1839,7 @@ test("Wiki retains created text after relation failure, retries once, and shares
   await page.reload();
   await page.getByRole("button", { name: "打开内容：关联入口", exact: true }).click();
   let calls = 0;
-  await page.route("**/api/relations", (route) => {
+  await page.route(new RegExp("/api/relations(?:\\?|$)"), (route) => {
     if (route.request().method() === "POST" && ++calls === 1) return route.fulfill({ status: 500, json: { error: "模拟关联失败" } });
     return route.continue();
   });
@@ -1888,7 +1915,7 @@ test("Mixed drafts keep per-item failures and block closing or navigation while 
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(() => release());
-  await page.route("**/api/images", async (route) => { await held; await route.continue(); });
+  await page.route(new RegExp("/api/images(?:\\?|$)"), async (route) => { await held; await route.continue(); });
   const image = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#999999" } }).png().toBuffer();
   await page.getByLabel("导入图片、视频或文本文件").setInputFiles([
     { name: "正常.png", mimeType: "image/png", buffer: image },
@@ -2018,7 +2045,7 @@ test("image details show descriptions, preserve failed edits and replace text on
   const input = section.getByRole("textbox", { name: "图片说明内容", exact: true });
   await input.fill("手工补充：一把蓝色雨伞和街灯。");
   let failSave = true;
-  await page.route(`**/api/elements/${image.id}/description`, async (route) => {
+  await page.route(new RegExp(`/api/elements/${image.id}/description(?:\\?|$)`), async (route) => {
     if (route.request().method() === "PATCH" && failSave) { failSave = false; return route.fulfill({ status: 500, json: { error: "模拟保存失败" } }); }
     await route.continue();
   });

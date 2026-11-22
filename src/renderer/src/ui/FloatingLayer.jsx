@@ -5,14 +5,20 @@
 // mode="sticky": the layer fills the visible main column so a short list still parks the capsule
 // at the bottom; long pages keep the bars sticky while scrolling.
 // mode="overlay": the content has its own fixed-height stage (canvas) and the bars float over it.
+// mode="inline": put filters before the content, next to the search and page actions.
 export default function FloatingLayer({ title, subtitle, search, actions, filters, filtersLabel = "筛选与视图", mode = "sticky", className = "", headerClassName = "", filtersClassName = "", children }) {
+  const inline = mode === "inline";
+  const filterBar = filters && <div className={inline ? "ui-float-inline-filters" : "ui-float-bottom"}>
+    <div className={`ui-float-capsule ${filtersClassName}`.trim()} role={inline ? "group" : "toolbar"} aria-label={filtersLabel}>{filters}</div>
+  </div>;
   return <div className={`ui-float-layer is-${mode} ${className}`.trim()}>
     <header className={`ui-float-top ${headerClassName}`.trim()}>
       <div className="ui-float-title">{title}{subtitle && <p className="page-header-sub">{subtitle}</p>}</div>
       <div className="ui-float-search">{search}</div>
       <div className="ui-float-actions page-header-actions">{actions}</div>
     </header>
+    {inline && filterBar}
     <div className="ui-float-content">{children}</div>
-    {filters && <div className="ui-float-bottom"><div className={`ui-float-capsule ${filtersClassName}`.trim()} role="toolbar" aria-label={filtersLabel}>{filters}</div></div>}
+    {!inline && filterBar}
   </div>;
 }

@@ -130,6 +130,11 @@ export function relationBatchUpdate(payload) {
   return { name, ids: [...new Set(ids.map(elementId))], tagRelationIds: [...new Set(tagRelationIds.map(elementId))] };
 }
 
+export function validateElementSort(sort, kind) {
+  if (sort === "updated" || (sort === "usage" && kind === "text") || (sort === "recentUsage" && ["image", "text"].includes(kind))) return;
+  throw elementError("无效的排序条件");
+}
+
 export function elementQuery(params) {
   const material = params.get("material");
   if (material !== null && !["0", "1"].includes(material)) throw elementError("无效的素材筛选");
@@ -137,7 +142,7 @@ export function elementQuery(params) {
   const kind = params.get("kind") || "";
   const scope = params.get("scope") || "library";
   const sort = params.get("sort") || "updated";
-  if (!["updated", "usage"].includes(sort) || (sort === "usage" && kind !== "text")) throw elementError("无效的排序条件");
+  validateElementSort(sort, kind);
   const tags = elementTags(params.getAll("tag").filter(Boolean)).map((tag) => tag.toLowerCase());
   const tagMatch = params.get("tagMatch") ?? "any";
   if (!["any", "all"].includes(tagMatch)) throw elementError("无效的标签匹配方式");

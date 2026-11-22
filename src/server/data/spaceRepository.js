@@ -118,6 +118,9 @@ export function createSpaceRepository(db) {
         // Album members follow the album in the same move transaction.
         let moveIds = ids;
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_items'").get()) {
+          const detached = db.prepare(`SELECT 1 FROM album_items WHERE image_id IN(SELECT value FROM json_each(?))
+            AND album_id NOT IN(SELECT value FROM json_each(?)) LIMIT 1`).get(encoded, encoded);
+          if (detached) throw elementError('图集成员请通过图集整体移动', 409);
           const members = db.prepare(`SELECT image_id AS id FROM album_items WHERE album_id IN(SELECT value FROM json_each(?))`).all(encoded).map((r) => r.id);
           moveIds = [...new Set([...ids, ...members])];
         }

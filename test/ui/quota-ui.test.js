@@ -10,23 +10,48 @@ const executablePath=resolveBrowserPath();
 test('quota defaults off, supports settings detection, keyboard focus, positions and narrow layouts',{skip:!executablePath,timeout:40000},async t=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'wiki-quota-ui-'));let app,browser,calls=0;
   t.after(async()=>{await browser?.close();await app?.close();assert.equal(path.dirname(dir),path.resolve(os.tmpdir()));assert.ok(path.basename(dir).startsWith('wiki-quota-ui-'));await rm(dir,{recursive:true,force:true});});
-  const read=async()=>{calls++;return {accountKey:'fixture',identityStatus:'unverified',accountLabel:'当前本机登录（身份未验证）',completeness:'full',limits:[],buckets:[quotaBucket({bucketId:'weekly',limitId:'credits',label:'共享 · 每周',usedPercent:82,resetsAt:Date.now()+3600000})]};};
+  const read=async()=>{calls++;return {accountKey:'fixture',identityStatus:'unverified',accountLabel:'当前本机登录（身份未验证）',completeness:'full',limits:[],buckets:[quotaBucket({bucketId:'weekly',limitId:'credits',label:'共享 · 每周',usedPercent:100,resetsAt:Date.now()+3600000})]};};
   app=await createServer({port:0,dataDir:dir,quotaReaders:{
     codex:async()=>{const result=await read();return {...result,buckets:[{...result.buckets[0],usedPercent:12,remainingPercent:88},quotaBucket({bucketId:'five-hour',limitId:'credits',label:'codex · 五小时',usedPercent:6,windowMinutes:300})]};},
     grok:async()=>{const result=await read();return {...result,buckets:[{...result.buckets[0],usedPercent:21,remainingPercent:79},quotaBucket({bucketId:'wallet',limitId:'wallet',label:'预付余额',balance:{value:25,unit:'cents'}})]};},gemini:read}});
   browser=await chromium.launch({executablePath,headless:true});const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(10000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(app.url+'#wiki');
   assert.equal(await page.locator('.quota-float').count(),0);assert.equal(calls,0);
-  await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('显示额度浮动条',{exact:true}).check();
-  await page.getByLabel('关闭设置',{exact:true}).click();const capsule=page.locator('.quota-capsule');await capsule.waitFor();await page.waitForFunction(()=>document.querySelector('.quota-capsule')?.textContent.includes('剩 18%'));
+  await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('显示额度指示器',{exact:true}).check();
+  assert.equal(await page.getByLabel('显示位置',{exact:true}).inputValue(),'sidebar');
+  await page.getByLabel('关闭设置',{exact:true}).click();
+  const ring = page.getByRole('button',{name:/账号额度.*剩 0%/});
+  await ring.waitFor();
+  assert.equal(await ring.getAttribute('data-level'),'danger');
+  const row = page.locator('.workspace-settings-row:visible');
+  assert.equal(await row.locator('.quota-ring').count(),1);
+  assert.equal(await page.locator('.quota-float').count(),0);
+  await ring.focus();
+  await page.keyboard.press('Enter');
+  const ringPanel = page.getByRole('region',{name:'账号额度详情'});
+  await ringPanel.waitFor();
+  assert.equal(await ringPanel.getByRole('progressbar').count(),4);
+  await page.keyboard.press('Escape');
+  assert.equal(await ringPanel.count(),0);
+  assert.equal(await ring.evaluate(el => el === document.activeElement),true);
+  await page.setViewportSize({width:390,height:760});
+  await page.getByRole('button',{name:'更多工具',exact:true}).click();
+  await ring.click();
+  const mobilePanel = await ringPanel.boundingBox();
+  assert.ok(mobilePanel.x >= 0 && mobilePanel.x + mobilePanel.width <= 390 && mobilePanel.y >= 0 && mobilePanel.y + mobilePanel.height <= 760);
+  await ringPanel.getByRole('button',{name:'收起额度面板'}).click();
+  await page.setViewportSize({width:1440,height:1000});
+  await page.getByRole('button',{name:'设置',exact:true}).click();
+  await page.getByLabel('显示位置',{exact:true}).selectOption('left');
+  await page.getByLabel('关闭设置',{exact:true}).click();const capsule=page.locator('.quota-capsule');await capsule.waitFor();await page.waitForFunction(()=>document.querySelector('.quota-capsule')?.textContent.includes('剩 0%'));
   await capsule.focus();await page.keyboard.press('Enter');await page.getByRole('region',{name:'账号额度详情'}).waitFor();assert.equal(await page.getByRole('progressbar').count(),4);
   await mkdir('.local/quota-implementation',{recursive:true});await page.screenshot({path:'.local/quota-implementation/quota-desktop.png'});
   await page.getByRole('checkbox',{name:/^Codex · 共享 · 每周额度 常驻浮动条$/}).check();await page.getByRole('checkbox',{name:/^Codex · .*5 小时额度 常驻浮动条$/}).check();await page.getByRole('checkbox',{name:/^Grok Build · 共享 · 每周额度 常驻浮动条$/}).check();
   await page.getByRole('checkbox',{name:/^Grok Build · 预付余额 常驻浮动条$/}).check();assert.match(await capsule.innerText(),/25 美分/);await page.getByRole('checkbox',{name:/^Grok Build · 预付余额 常驻浮动条$/}).uncheck();
   await page.keyboard.press('Escape');assert.equal(await capsule.locator('.quota-pinned-item').count(),3);assert.match(await capsule.innerText(),/88%/);assert.match(await capsule.innerText(),/94%/);assert.match(await capsule.innerText(),/79%/);
   assert.equal(await capsule.locator('.quota-compact-heading').count(),0,'multi collapsed must not show compact heading');
-  assert.deepEqual(await capsule.locator('.quota-pill-window').allInnerTexts(),['周','5h','周'],'window column shows short labels');
-  assert.equal(await capsule.locator('.quota-pinned-item.is-continued').count(),1,'same platform rows are grouped');
+  assert.deepEqual(await capsule.locator('.quota-pill-window').allInnerTexts(),['每周','5 小时','每周']);
+  assert.equal(await capsule.locator('.quota-pinned-group').count(),2,'same platform rows are grouped');
   assert.ok(await capsule.evaluate(el=>getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'),'multi pins share one card');
   assert.match(await capsule.locator('.quota-pinned-item').first().getAttribute('title'),/剩 88%.*后重置/,'hover shows remaining and reset time');
   const trackEdges=await capsule.locator('.quota-pill-track').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().left));assert.ok(Math.max(...trackEdges)-Math.min(...trackEdges)<1,'bars share one column');
@@ -34,6 +59,23 @@ test('quota defaults off, supports settings detection, keyboard focus, positions
   const valueEdges=await capsule.locator('.quota-pinned-item strong').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().right));assert.ok(Math.max(...valueEdges)-Math.min(...valueEdges)<1,'remaining values share a right-aligned column');
   await page.locator('.quota-float').screenshot({path:'.local/quota-implementation/quota-pinned-preview.png'});
   await page.evaluate(()=>{document.documentElement.dataset.theme='night';});await page.locator('.quota-float').screenshot({path:'.local/quota-implementation/quota-card-night.png'});await page.evaluate(()=>{document.documentElement.dataset.theme='auto';});
+  const originalPins = (await page.context().cookies()).find(cookie => cookie.name === 'selfWikiQuotaPins');
+  const response = await page.request.get(new URL('/api/quota', app.url).href);
+  assert.ok(response.ok());
+  const {sources} = await response.json();
+  const sourceId = provider => sources.find(source => source.provider === provider).sourceId;
+  const mixedPins = [[sourceId('codex'),'missing'],[sourceId('grok'),'weekly'],[sourceId('gemini'),'missing'],[sourceId('codex'),'weekly']];
+  await page.context().addCookies([{...originalPins, value:encodeURIComponent(JSON.stringify(mixedPins))}]);
+  await page.reload();
+  await capsule.getByText('另有 1 项待更新').waitFor();
+  assert.match(await capsule.locator('.quota-pinned-group').first().innerText(),/88%/);
+  assert.equal(await capsule.locator('.quota-pill-track').count(),2);
+  assert.match(await capsule.locator('.quota-pinned-group').last().innerText(),/Gemini\s+待更新/);
+  await page.locator('.quota-float').screenshot({path:'.local/quota-implementation/quota-pending-preview.png'});
+  await capsule.click();
+  await page.getByRole('checkbox',{name:/^Gemini.*共享 · 每周额度 常驻浮动条$/}).check();
+  assert.equal(await capsule.locator('[data-level="danger"] strong').innerText(),'0%');
+  await page.context().addCookies([originalPins]);
   await page.reload();await capsule.waitFor();assert.equal(await capsule.locator('.quota-pinned-item').count(),3);
   await capsule.click();assert.equal(await page.getByRole('checkbox',{name:/^Codex · 共享 · 每周额度 常驻浮动条$/}).isChecked(),true);assert.equal(await page.getByRole('checkbox',{name:/^Grok Build · 共享 · 每周额度 常驻浮动条$/}).isChecked(),true);
   await page.getByRole('checkbox',{name:/^Codex · 共享 · 每周额度 常驻浮动条$/}).uncheck();assert.equal(await capsule.locator('.quota-pinned-item').count(),2);assert.match(await capsule.innerText(),/94%/);
@@ -49,15 +91,45 @@ test('quota defaults off, supports settings detection, keyboard focus, positions
   const grip=await page.getByRole('button',{name:'拖动额度浮动条',exact:true}).boundingBox();
   await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down();await page.mouse.move(1430,990,{steps:15});await page.mouse.up();
   const edge=await capsule.boundingBox();assert.ok(edge.x+edge.width<=1429&&edge.y+edge.height<=989);
-  await page.setViewportSize({width:390,height:760});const resized=await capsule.boundingBox();assert.ok(resized.x>=0&&resized.x+resized.width<=390&&resized.y>=0&&resized.y+resized.height<=760);
+  await page.setViewportSize({width:390,height:760});await page.waitForFunction(()=>{const rect=document.querySelector('.quota-capsule').getBoundingClientRect();return rect.x>=0&&rect.right<=innerWidth&&rect.y>=0&&rect.bottom<=innerHeight;});
   const resizedPanel=await page.locator('.quota-panel').boundingBox();assert.ok(resizedPanel.x>=0&&resizedPanel.x+resizedPanel.width<=390&&resizedPanel.y>=0);
   await page.keyboard.press('Escape');await page.setViewportSize({width:1440,height:1000});
   await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('显示位置',{exact:true}).selectOption('right');await page.getByLabel('关闭设置',{exact:true}).click();assert.ok(await page.locator('.quota-right').count());
   await page.setViewportSize({width:390,height:760});await capsule.click();const rect=await page.locator('.quota-panel').boundingBox();assert.ok(rect.x>=0&&rect.x+rect.width<=390&&rect.y>=0&&rect.y+rect.height<=760);
   await page.screenshot({path:'.local/quota-implementation/quota-mobile.png'});await page.keyboard.press('Escape');
-  await page.setViewportSize({width:1440,height:1000});await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('显示额度浮动条',{exact:true}).uncheck();
+  await page.setViewportSize({width:1440,height:1000});await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('显示额度指示器',{exact:true}).uncheck();
   await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'Agent 连接',exact:false}).click();await page.getByRole('button',{name:'检测额度',exact:true}).first().waitFor();
   await page.getByRole('button',{name:'检测额度',exact:true}).first().click();await page.getByLabel('关闭设置',{exact:true}).click();assert.equal(await page.locator('.quota-float').count(),0);assert.deepEqual(errors,[]);
+});
+
+test('sidebar ring shows the lowest fresh remaining quota in the settings row',{skip:!executablePath},async t=>{
+  const dir = await mkdtemp(path.join(os.tmpdir(),'quota-ring-ui-'));
+  let app, browser;
+  t.after(async()=>{await browser?.close();await app?.close();await rm(dir,{recursive:true,force:true});});
+  const read = percent => async () => ({
+    accountKey:'fixture', identityStatus:'unverified', completeness:'full', limits:[],
+    buckets:[quotaBucket({bucketId:'weekly',label:'每周额度',limitId:'credits',remainingPercent:percent})],
+  });
+  app = await createServer({port:0,dataDir:dir,quotaReaders:{codex:read(62),grok:read(99),gemini:read(null)}});
+  browser = await chromium.launch({executablePath,headless:true});
+  const page = await browser.newPage({viewport:{width:1440,height:1000},deviceScaleFactor:2});
+  await page.context().addCookies([{name:'selfWikiQuota',value:'on',url:app.url}]);
+  await page.goto(app.url+'#wiki');
+  const ring = page.getByRole('button',{name:'账号额度 · Codex · 每周 · 剩 62%'});
+  await ring.waitFor();
+  assert.equal(await ring.locator('.quota-ring-value').getAttribute('stroke-dasharray'),'62 100');
+  const row = page.locator('.workspace-settings-row:visible');
+  const rowBounds = await row.boundingBox(), ringBounds = await ring.boundingBox();
+  assert.ok(ringBounds.x >= rowBounds.x && ringBounds.x+ringBounds.width <= rowBounds.x+rowBounds.width,JSON.stringify({rowBounds,ringBounds}));
+  await mkdir('.local/quota-implementation',{recursive:true});
+  await row.screenshot({path:'.local/quota-implementation/quota-sidebar-ring.png', animations:'disabled'});
+  await ring.click();
+  const detail = page.getByRole('region',{name:'账号额度详情'});
+  assert.match(await detail.innerText(),/用量未知/);
+  const panel = await detail.boundingBox();
+  assert.ok(panel.x>=0 && panel.x+panel.width<=1440 && panel.y>=0 && panel.y+panel.height<=1000);
+  await page.mouse.click(1435,5);
+  assert.equal(await detail.count(),0);
 });
 
 

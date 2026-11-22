@@ -47,6 +47,10 @@ test("usage events retain time, rank within a half-open range, and follow elemen
   const insert = db.prepare("INSERT INTO element_usage_events(element_id,action,occurred_at) VALUES(?,?,?)");
   insert.run(a.id, 2, 200); insert.run(a.id, 2, 300);
   insert.run(b.id, 1, 200); insert.run(b.id, 1, 299);
+  const recent = elementQuery(new URLSearchParams("kind=text&sort=recentUsage&q=second"));
+  assert.deepEqual(repo.list(recent).elements.map((e) => e.id), [b.id]);
+  assert.deepEqual(repo.list({ ...recent, q: "" }).elements.map((e) => e.id), [a.id, b.id]);
+  assert.throws(() => createElementRepository(db, { publicOnly: true }).list(recent), /仅限本机/);
   let stats = repo.usage({ from: 200, to: 300, sort: "total" });
   assert.deepEqual({ ...stats.summary }, { total: 3, copies: 2, references: 1, elements: 2 });
   assert.deepEqual(stats.elements.map((e) => e.id), [b.id, a.id]);
@@ -67,6 +71,33 @@ test("usage events retain time, rank within a half-open range, and follow elemen
   repo.trash(a.id); repo.purge(a.id);
   assert.equal(repo.usage({ from: 0, to: 400, sort: "total" }).summary.total, 2);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("material shortcuts include pins and the most recent use even below four frequent materials", (t) => {
+  const db = initDb(":memory:"); t.after(() => db.close());
+  const repo = createElementRepository(db), service = createElementService(repo);
+  const other = service.createSpace({ name: "其他空间" });
+  const add = (body, spaceId = 1) => repo.createText({ body, tags: [], spaceId }).id;
+  const popular = add("常用"), recent = add("最近"), older = add("次新"), fourth = add("第四");
+  const fifth = add("第五"), stale = add("旧记录"), trashed = add("回收站"), elsewhere = add("其他空间", other.id);
+  const pinned = add("从未使用"), unused = add("未固定");
+  const insert = db.prepare("INSERT INTO element_usage_events(element_id,action,occurred_at) VALUES(?,?,?)");
+  const now = Date.now();
+  insert.run(popular, 1, now - 100); insert.run(popular, 2, now - 90);
+  insert.run(recent, 1, now); insert.run(older, 2, now - 1);
+  insert.run(fourth, 2, now - 2); insert.run(fifth, 2, now - 3);
+  for (const id of [older, fourth, fifth]) insert.run(id, 2, now - 100);
+  for (let i = 0; i < 3; i++) {
+    insert.run(stale, 2, now - 31 * 86400000);
+    insert.run(trashed, 2, now); insert.run(elsewhere, 2, now);
+  }
+  repo.trash(trashed);
+  const shortcuts = service.frequentMaterials(1, [pinned, elsewhere, trashed, pinned, recent]);
+  assert.deepEqual(shortcuts.map(item => item.id), [pinned, recent, older, fourth, fifth, popular, stale]);
+  assert.equal(service.frequentMaterials(1)[0].id, recent);
+  assert.ok(!shortcuts.some(item => item.id === unused));
+  assert.deepEqual(service.frequentMaterials(other.id).map(item => item.id), [elsewhere]);
+  assert.throws(() => createElementRepository(db, { publicOnly: true }).frequentMaterials(1, 0), /仅限本机/);
 });
 
 test("existing libraries migrate with zero history and migration failure rolls back", (t) => {

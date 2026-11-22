@@ -68,7 +68,7 @@ test("every Agent surface uses one skeleton: sessions nav, timeline, resources a
 });
 
 test("AgentShell can reopen the folded resource column as a phone sheet", () => {
-  assert.match(renderToStaticMarkup(h(ui.AgentShell, { resourcesOpen: true, className: "workbench-layout" })), /^<div class="agent-shell is-resources-open workbench-layout">/);
+  assert.match(renderToStaticMarkup(h(ui.AgentShell, { resources: h('p', null, '引用'), resourcesOpen: true, className: "workbench-layout" })), /^<div class="agent-shell is-resources-open workbench-layout">/);
 });
 
 test("tabs are tabs and segmented controls are pressed toggles, not button styles", () => {

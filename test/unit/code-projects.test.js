@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {projectTree,gitEntries} from '../../src/renderer/src/features/codeProjects/projectModel.js';
 import {visibleProjectPath} from '../../src/server/assets/codeProjectFiles.js';
-import {jivaModules,jivaJourneys} from '../../src/renderer/src/features/codeProjects/jivaGuide.js';
+import {createHash} from 'node:crypto';
+import {loadJivaArchitecture} from '../../src/server/application/codeProjects/architecture.js';
+import {architectureModel} from '../../src/renderer/src/features/codeProjects/architectureModel.js';
 
 test('directory filtering retains ancestors; file paths reject hidden, traversal and sensitive files',()=>{
   const tree=projectTree([{path:'src/a.js'},{path:'src/b.js'},{path:'docs/readme.md'}],'a.js');
@@ -15,7 +17,36 @@ test('Git library input preserves merge parents and real branch names',()=>{
   const git={branch:'main',refs:[{name:'feature',hash:'b'},{name:'main',hash:'m'}],commits:[{hash:'m',parents:['a','b'],author:'Test',date:'2026-11-02',message:'merge'},{hash:'b',parents:['r'],author:'Test',date:'2026-11-01',message:'feature'},{hash:'a',parents:['r'],author:'Test',date:'2026-11-01',message:'main'},{hash:'r',parents:[],author:'Test',date:'2026-10-31',message:'root'}]};
   const entries=gitEntries(git);assert.deepEqual(entries[0].parents,['a','b']);assert.equal(entries[0].branch,'main');assert.equal(entries[0].author.name,'Test');
 });
-test('Jiva guide files and source anchors exist in the actual project',async()=>{
-  const entries=[...jivaModules.flatMap(m=>m.files),...jivaJourneys.flatMap(j=>j.steps)];
-  for(const entry of entries){const text=await readFile(new URL('../../'+entry.file,import.meta.url),'utf8');assert.ok(text.includes(entry.anchor),entry.file+': '+entry.anchor);}
+test('architecture hides stale symbols and every edge whose source evidence changed',async()=>{
+  const texts=new Map([['src/server/server.js','function start() {}'],['src/server/application/elementService.js','function create() {}'],['src/server/http/routes.js','changed']]);
+  const hashes=Object.fromEntries([...texts].map(([file,text])=>[file,createHash('sha256').update(text).digest('hex')]));
+  hashes['src/server/http/routes.js']='old';
+  const analysis={metadata:{engine:'test'},files:hashes,methods_index:{a:{file_path:'src/server/server.js',qualified_name:'start',callable:true,start_line:1,end_line:1},b:{file_path:'src/server/application/elementService.js',qualified_name:'create',callable:true,start_line:1,end_line:1},c:{file_path:'src/server/http/routes.js',qualified_name:'route',callable:true,start_line:1,end_line:1}},edges:[{source:'a',target:'b',kind:'call',call_sites:[{file:'src/server/server.js',line:1}]},{source:'b',target:'a',kind:'call',call_sites:[{file:'src/server/http/routes.js',line:1}]}]};
+  const result=await loadJivaArchitecture(texts,{analysis});
+  assert.deepEqual(result.staleFiles,['src/server/http/routes.js']);
+  assert.equal(result.nodes.some(n=>n.id==='c'),false);
+  assert.equal(result.edges.length,1);
+  const model=architectureModel(result),graph=model.graph('root');
+  assert.equal(graph.edges.find(e=>e.source==='http'&&e.target==='application').evidence.length,1);
+  assert.deepEqual(model.graph('a').right,['b']);
+  assert.equal(model.graph('b').left[0],'a');
+  assert.deepEqual(model.files('application'),['src/server/application/elementService.js']);
+  assert.equal(model.lineage('b').at(-1).name,'create');
+});
+
+test('real CodeBoarding data has navigable source-backed calls and a verified text creation chain',async()=>{
+  const analysis=JSON.parse(await readFile(new URL('../../src/server/application/codeProjects/reference/jiva-static.json',import.meta.url),'utf8'));
+  const texts=new Map();
+  const files=['src/renderer/src/AddContentDialog.jsx','src/server/http/elementRoutes.js','src/server/application/elementService.js','src/server/data/elementRepository.js','src/server/server.js','src/server/http/routes.js','src/shared/domain/elements.js'];
+  for(const file of files)texts.set(file,await readFile(new URL('../../'+file,import.meta.url),'utf8'));
+  const result=await loadJivaArchitecture(texts,{analysis}),model=architectureModel(result);
+  const get=(file,name)=>result.nodes.find(n=>n.file===file&&n.name===name);
+  const submit=get(files[0],'submit'),route=get(files[1],'handleElementRoute'),create=get(files[2],'create'),createText=get(files[3],'createText'),insert=get(files[3],'insert');
+  for(const [from,to,kind] of [[submit,route,'http'],[route,create,'binding'],[create,createText,'binding'],[createText,insert,'call']]){
+    const edge=result.edges.find(e=>e.source===from.id&&e.target===to.id&&e.kind===kind);assert.ok(edge,from.name+' -> '+to.name);
+    assert.ok(model.graph(from.id).edges.some(e=>e.id===edge.id));
+    for(const site of edge.call_sites)assert.ok(texts.get(site.file).split('\n')[site.line-1]?.trim(),site.file+':'+site.line);
+  }
+  assert.match(result.metadata.engine,/CodeBoarding/);
+  assert.equal(result.metadata.runtime_observed,false);
 });

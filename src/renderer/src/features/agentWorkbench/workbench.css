@@ -42,6 +42,16 @@
 .workbench-turn > .workbench-results { margin-block: var(--sp-4); }
 .workbench-page .workbench-result-preview { display: block; width: 100%; max-width: 480px; height: auto; padding: 0; border: 0; background: transparent; box-shadow: none; }
 .workbench-result-preview > img { display: block; width: 100%; height: auto; max-height: 360px; background: transparent; }
+.workbench-result-video { display: block; width: 100%; max-width: 480px; max-height: 360px; border-radius: var(--r-lg); background: var(--media-black); }
+.workbench-video-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+.workbench-video-dialog label { display: grid; gap: var(--sp-2); }
+.workbench-video-dialog .ui-dialog-body { display: grid; gap: var(--sp-3); }
+.workbench-video-dialog figure, .workbench-video-dialog p { margin: 0; }
+.workbench-video-dialog figure { display: flex; align-items: center; gap: var(--sp-3); }
+.workbench-video-dialog figure img { width: 80px; height: 80px; object-fit: contain; border-radius: var(--r-md); background: var(--hover); }
+.workbench-video-dialog figcaption, .workbench-video-dialog small { color: var(--muted); }
+.workbench-video-dialog textarea { resize: vertical; }
+.workbench-video-options { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
 .workbench-attachments input { max-width: 100%; }
 .workbench-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .workbench-layout { grid-template-columns: minmax(0, 1fr); } .workbench-sessions { flex-direction: row; overflow-x: auto; } .workbench-sessions > button { flex: 0 0 auto; max-width: 220px; } }

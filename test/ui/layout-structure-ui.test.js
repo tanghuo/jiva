@@ -9,21 +9,38 @@ import { resolveBrowserPath } from "../resolveBrowserPath.js";
 const browserPath = resolveBrowserPath();
 const options = { timeout: 60000, skip: !browserPath && "Browser required" };
 
-// Where the floating layer's pieces sit relative to the page column, in one comparable shape.
-async function layout(page) {
-  return page.evaluate(() => {
-    const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
-    const main = box(".wiki-main"); const search = box(".ui-float-search .wiki-search"); const actions = box(".ui-float-actions");
-    const capsule = box(".ui-float-capsule"); const title = box(".ui-float-title h1");
-    const fixed = [...document.querySelectorAll(".ui-float-layer *")].filter((node) => getComputedStyle(node).position === "fixed").length;
-    return {
-      searchNearTop: search.top < 120, actionsTopRight: actions.top < 120 && actions.right <= main.right + 1 && actions.left > search.right - 1,
-      titleLeftOfSearch: title.right <= search.left, capsuleAtBottom: capsule.bottom > innerHeight - 80 && capsule.bottom <= innerHeight,
-      capsuleInsideColumn: capsule.left >= main.left - 1 && capsule.right <= main.right + 1, searchInsideColumn: search.left >= main.left && search.right <= main.right,
-      fixed,
-    };
-  });
-}
+test("narrow library keeps its title and toolbar above the results and explains empty categories and filters", options, async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "library-layout-ui-"));
+  const app = await createServer({ port: 0, dataDir });
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  t.after(async () => { await browser.close(); await app.close(); await rm(dataDir, { recursive: true, force: true, maxRetries: 3 }); });
+  const response = await fetch(new URL("api/elements", app.url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "视频为空时还可以浏览这条笔记" }) });
+  assert.equal(response.status, 201);
+  const page = await browser.newPage({ viewport: { width: 320, height: 700 }, isMobile: true, hasTouch: true });
+  page.setDefaultTimeout(10000);
+  await page.goto(`${app.url}#wiki`);
+  const card = page.locator(".wiki-card").first();
+  await card.waitFor();
+  const toolbar = page.getByRole("group", { name: "筛选与视图" });
+  const searchBounds = await page.getByRole("textbox", { name: "搜索内容" }).boundingBox();
+  const toolbarBounds = await toolbar.boundingBox();
+  assert.ok(searchBounds.y + searchBounds.height <= toolbarBounds.y);
+  assert.ok(toolbarBounds.y + toolbarBounds.height <= (await card.boundingBox()).y);
+  assert.ok(await page.getByRole("heading", { name: "全部内容", exact: true }).evaluate((heading) => heading.scrollWidth <= heading.clientWidth));
+  const view = toolbar.getByRole("button", { name: "视图", exact: true });
+  assert.equal(await view.getAttribute("data-changed"), null);
+  await view.click();
+  await toolbar.getByRole("checkbox", { name: "仅看资料" }).check();
+  assert.equal(await view.getAttribute("data-changed"), "true");
+  await page.keyboard.press("Escape");
+  await page.getByRole("heading", { name: "没有找到相关内容" }).waitFor();
+  await page.getByRole("button", { name: "清空筛选" }).click();
+  await card.waitFor();
+  await toolbar.getByRole("button", { name: "快速筛选：视频" }).click();
+  await page.getByRole("heading", { name: "暂无视频" }).waitFor();
+  await page.getByRole("button", { name: "查看全部内容" }).click();
+  await card.waitFor();
+});
 
 test("detail is immersive: one glass bar, media on the left, a 360px info panel on the right, one edit entry", options, async (t) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "detail-ui-"));

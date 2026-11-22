@@ -63,7 +63,7 @@ export function createAgentTools({ wiki, repo, tasks }) {
         }
         if (name === 'artifact_read') {
           const artifact = tasks.artifact(input.artifactId, sessionId);
-          if (artifact.type === 'file') {
+          if (artifact.type === 'file' || artifact.type === 'video') {
             const file = await tasks.fileReference(input.artifactId, sessionId); assertLive();
             return { artifact, file, content: [{ type: 'text', text: `原始文件附件，请使用引擎工具读取：${JSON.stringify(file)}` }] };
           }

@@ -30,13 +30,17 @@ export function albumSourceUrl(value = "") {
 
 export function albumUpdate(payload, previous = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw elementError("无效的图集更新");
-  const allowed = ["title", "tags", "sourceUrl", "coverImageId", "sortMode", "itemOrder"];
+  const allowed = ["title", "tags", "sourceUrl", "coverImageId", "sortMode", "itemOrder", "displayType"];
   if (Object.keys(payload).some((key) => !allowed.includes(key))) throw elementError("图集只能更新标题、标签、来源、封面、排序");
   const next = {
     title: payload.title === undefined ? previous.title : albumTitle(payload.title),
     tags: payload.tags === undefined ? previous.tags || [] : elementTags(payload.tags, { existing: previous.tags || [] }),
     sourceUrl: payload.sourceUrl === undefined ? previous.sourceUrl || "" : albumSourceUrl(payload.sourceUrl),
   };
+  if (payload.displayType !== undefined) {
+    if (!['grid', 'reference'].includes(payload.displayType)) throw elementError('无效的图集展示方式');
+    next.displayType = payload.displayType;
+  }
   if (payload.coverImageId !== undefined) {
     next.coverImageId = payload.coverImageId === null ? null : elementId(payload.coverImageId);
   }

@@ -158,7 +158,8 @@ async function createMainWindow() {
         if (window.isMinimized()) window.restore();
         window.show();
         window.focus();
-        const hash = `#workbench?session=${sessionId}`;
+        const turnId = value.turnId;
+        const hash = `#workbench?session=${sessionId}` + (Number.isSafeInteger(turnId) && turnId > 0 ? `&turn=${turnId}` : '');
         void window.webContents.executeJavaScript(`if (location.hash !== ${JSON.stringify(hash)}) location.hash = ${JSON.stringify(hash)};`).catch(() => {});
       });
       notification.show();
@@ -201,13 +202,29 @@ async function createMainWindow() {
       }]).popup({ window });
       return;
     }
-    if (params.mediaType !== "image" || !params.hasImageContents) return;
-    Menu.buildFromTemplate([{
-      label: "复制",
-      click: () => {
-        if (!window.isDestroyed()) window.webContents.copyImageAt(params.x, params.y);
-      },
-    }]).popup({ window });
+    if (params.mediaType === "image" && params.hasImageContents) {
+      Menu.buildFromTemplate([{
+        label: "复制",
+        click: () => {
+          if (!window.isDestroyed()) window.webContents.copyImageAt(params.x, params.y);
+        },
+      }]).popup({ window });
+      return;
+    }
+    if (params.isEditable) {
+      const { canCut, canCopy, canPaste, canSelectAll } = params.editFlags;
+      Menu.buildFromTemplate([
+        { label: "剪切", role: "cut", enabled: canCut },
+        { label: "复制", role: "copy", enabled: canCopy },
+        { label: "粘贴", role: "paste", enabled: canPaste },
+        { type: "separator" },
+        { label: "全选", role: "selectAll", enabled: canSelectAll },
+      ]).popup({ window });
+      return;
+    }
+    if (params.selectionText && params.editFlags.canCopy) {
+      Menu.buildFromTemplate([{ label: "复制", role: "copy" }]).popup({ window });
+    }
   });
   await mainWindow.loadURL(smoke ? new URL("#wiki", pageUrl).href : pageUrl);
   if (smoke) {

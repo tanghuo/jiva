@@ -28,4 +28,7 @@ export const shortcutGroups = [
     [["Enter"], "发送消息"],
     [["Shift", "Enter"], "换行"],
   ] },
+  { title: "鼠标手势", items: [
+    [["按住右键", "←"], "向左划动后松开，返回上一页"],
+  ] },
 ];

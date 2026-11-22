@@ -32,4 +32,7 @@ test('file events consume attachments but preserve native text pasting and dragg
   handlers.onDragOver(event); handlers.onDrop(event);
   assert.equal(event.dataTransfer.dropEffect, 'copy');
   assert.equal(additions, 2); assert.equal(prevented, 3); assert.equal(stopped, 3);
+  const dialogEvent = { ...event, currentTarget: { contains: () => false } };
+  handlers.onPaste(dialogEvent); handlers.onDragOver(dialogEvent); handlers.onDrop(dialogEvent);
+  assert.equal(additions, 2); assert.equal(prevented, 3);
 });

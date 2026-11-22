@@ -1,12 +1,16 @@
 import { migrateQuota } from './quotaMigration.js';
+import { migrateElementCapabilities } from './elementCapabilityMigration.js';
 import { migrateSpaces } from './spaceMigration.js';
 import { migrateAlbums } from './albumMigration.js';
+import { migrateReferenceCollections } from './referenceCollectionMigration.js';
 import { migrateMagnetImport } from './magnetImportMigration.js';
+import { migrateMagnetImportLog } from './magnetImportLogMigration.js';
 import { migrateRetireChat } from './retireChatMigration.js';
 import { migrateWorkflow } from "./workflowMigration.js";
 import { migrateAgentWorkbench } from './agentWorkbenchMigration.js';
+import { migrateAgentSessionUnread } from './agentSessionUnreadMigration.js';
 import { migrateAgentWiki } from './agentWikiMigration.js';
-import { migrateAgentDraftRequests } from './agentDraftRequestMigration.js';
+import { migrateAgentDraftRequests, migrateAgentDraftImageContext } from './agentDraftRequestMigration.js';
 import { migrateAgentWorkflow } from './agentWorkflowMigration.js';
 import { migrateAgentProjectNames } from './agentProjectMigration.js';
 import { migrateElementMaterial } from "./elementMaterialMigration.js";
@@ -220,6 +224,11 @@ export const wikiMigrations = [
   { versions: [48], run: migrateSpaces },
   { versions: [49], run: migrateAlbums },
   { versions: [50], run: migrateMagnetImport },
+  { versions: [51], run: migrateElementCapabilities },
+  { versions: [52], run: migrateMagnetImportLog },
+  { versions: [53], run: migrateReferenceCollections },
+  { versions: [54], run: migrateAgentDraftImageContext },
+  { versions: [55], run: migrateAgentSessionUnread },
 ];
 const knownVersions = new Set(wikiMigrations.flatMap((step) => step.versions));
 export const latestWikiVersion = Math.max(...knownVersions);

@@ -36,7 +36,8 @@ export function createAgentWikiRepository(db) {
         if (desired === 'accepted') {
           versions.unchanged(value.snapshots); const p = value.payload;
           if (p.kind === 'create_text') {
-            const created = wiki.createText({ ...elementContent({ body: p.body, tags: p.tags }), creationSource: 'chat' }); result = { elementId: created.id };
+            const spaceId = p.sourceIds.length ? wiki.get(p.sourceIds[0]).spaceId : undefined;
+            const created = wiki.createText({ ...elementContent({ body: p.body, tags: p.tags }), creationSource: 'chat', spaceId }); result = { elementId: created.id };
             for (const sourceId of p.sourceIds) {
               const relation = wiki.relate(created.id, sourceId, 'related', '参考了', { direction: 'forward', reverseName: '被参考' });
               db.prepare('INSERT OR IGNORE INTO element_provenance(relation_id) VALUES(?)').run(relation.id);
@@ -54,17 +55,24 @@ export function createAgentWikiRepository(db) {
     draft(sessionId) {
       if (!db.prepare('SELECT 1 FROM agent_sessions WHERE id=?').get(sessionId)) throw agentError('NOT_FOUND', '会话不存在', 404);
       const row = db.prepare('SELECT * FROM agent_drafts WHERE session_id=?').get(sessionId);
-      return row ? { revision: row.revision, text: row.text, attachments: JSON.parse(row.attachments), requestKey: row.request_key } : { revision: 0, text: '', attachments: [], requestKey: null };
+      return row ? { revision: row.revision, text: row.text, attachments: JSON.parse(row.attachments), requestKey: row.request_key, freshImageContext: Boolean(row.fresh_image_context) } : { revision: 0, text: '', attachments: [], requestKey: null, freshImageContext: false };
     },
     saveDraft(sessionId, value) {
       return atomic(() => {
         const previous = this.draft(sessionId);
-        if (previous.text === value.text && JSON.stringify(previous.attachments) === JSON.stringify(value.attachments) && previous.requestKey) return previous;
+        const freshImageContext = value.freshImageContext === true;
+        const attachments = JSON.stringify(value.attachments);
+        const unchanged = previous.text === value.text && JSON.stringify(previous.attachments) === attachments && previous.freshImageContext === freshImageContext;
+        if (unchanged && previous.requestKey) return previous;
         if (previous.revision !== value.revision) {
-          if (previous.text === value.text && JSON.stringify(previous.attachments) === JSON.stringify(value.attachments)) return previous;
+          if (unchanged) return previous;
           throw agentError('DRAFT_CONFLICT', '草稿已在另一窗口变化，请先保留本地内容再刷新', 409);
         }
-        db.prepare('INSERT INTO agent_drafts(session_id,revision,text,attachments,request_key) VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision,text=excluded.text,attachments=excluded.attachments,request_key=excluded.request_key').run(sessionId, previous.revision + 1, value.text, JSON.stringify(value.attachments), randomUUID()); return this.draft(sessionId);
+        db.prepare(`INSERT INTO agent_drafts(session_id,revision,text,attachments,request_key,fresh_image_context) VALUES(?,?,?,?,?,?)
+          ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision,text=excluded.text,attachments=excluded.attachments,
+          request_key=excluded.request_key,fresh_image_context=excluded.fresh_image_context`)
+          .run(sessionId, previous.revision + 1, value.text, attachments, randomUUID(), Number(freshImageContext));
+        return this.draft(sessionId);
       });
     },
   };

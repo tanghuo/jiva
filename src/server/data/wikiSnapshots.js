@@ -13,8 +13,9 @@ export function createWikiSnapshots(db) {
       WHERE (source_id=? OR target_id=?) AND NOT EXISTS (SELECT 1 FROM element_provenance p WHERE p.relation_id=r.id) ORDER BY id`).all(id, id)
       .map(({ direction, reverse_name, ...row }) => Math.abs(direction) === 1 ? { ...row, direction, reverse_name } : row);
     return { id, kind: e.kind, label: e.kind === "image" ? e.image.originalName : e.body.slice(0, 70), body: e.body, tags: e.tags,
+      ...(e.capabilities ? { capabilities: e.capabilities } : {}),
       ...(e.record ? { record: { kind: e.record.kind, sessionId: e.record.sessionId, turnId: e.record.turnId, model: e.record.model, text: e.record.text, parameters: e.record.parameters } } : {}),
-      fingerprint: hash({ version, body: e.body, tags: e.tags, relations, ...(e.record ? { record: e.record } : {}) }) };
+      fingerprint: hash({ version, body: e.body, tags: e.tags, relations, ...(e.capabilities ? { capabilities: e.capabilities } : {}), ...(e.record ? { record: e.record } : {}) }) };
   }
   function unchanged(snapshots) {
     for (const source of snapshots) {

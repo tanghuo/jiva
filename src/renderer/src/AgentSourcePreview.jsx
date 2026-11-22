@@ -5,7 +5,7 @@ import ElementDetail from "./ElementDetail.jsx";
 import SourceReference from "./SourceReference.jsx";
 import WikiContextMenu from "./WikiContextMenu.jsx";
 
-export default function AgentSourcePreview({ id, onClose, onBrowse, onReference, onAddReference }) {
+export default function AgentSourcePreview({ id, onClose, onBrowse, onReference, onAddReference, onStartImage }) {
   const [stack, setStack] = useState([{ id, page: 1 }]);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(null), [notice, setNotice] = useState(""), [error, setError] = useState("");
@@ -19,6 +19,6 @@ export default function AgentSourcePreview({ id, onClose, onBrowse, onReference,
       onRelationPage={(page) => setStack((p) => p.map((entry, i) => i === p.length - 1 ? { ...entry, page } : entry))}
       onContentContextMenu={(event, element) => { event.preventDefault(); event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, element }); }}
       onBusyChange={setBusy} onBack={back} onOpen={(id) => setStack((p) => [...p, { id, page: 1 }])} onChanged={() => {}} onTrashed={onClose} /></div>
-    {menu && <WikiContextMenu menu={menu} onClose={() => setMenu(null)} onAddReference={onAddReference} disabled={busy} onNotice={setNotice} onError={setError} />}
+    {menu && <WikiContextMenu onStartImage={onStartImage} menu={menu} onClose={() => setMenu(null)} onAddReference={onAddReference} disabled={busy} onNotice={setNotice} onError={setError} />}
   </DialogFrame>;
 }

@@ -21,14 +21,14 @@ test("wikiAlbumView grid and strip are kept", () => {
   });
 });
 
-test("legacy wall / justified / 等比 / 齐行 fall back to grid", () => {
+test("legacy wall / justified / 等比 / 齐行 fall back to strip", () => {
   for (const raw of ["wall", "justified", "等比", "齐行", "preview", ""]) {
     withStore(new Map([["wikiAlbumView", raw]]), () => {
-      assert.equal(readStoredAlbumLayout(), "grid", raw);
+      assert.equal(readStoredAlbumLayout(), "strip", raw);
     });
   }
   withStore(new Map(), () => {
-    assert.equal(readStoredAlbumLayout(), "grid");
+    assert.equal(readStoredAlbumLayout(), "strip");
   });
 });
 

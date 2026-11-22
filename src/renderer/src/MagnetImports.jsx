@@ -8,6 +8,7 @@ const states = { queued: '排队中', running: '运行中', confirmation: '待�
 const stages = { submit: '远端提交', wait: '远端等待', locate: '定位结果', download: '本地下载', prepare: '解压扫描', import: '导入' };
 const bytes = n => `${((n || 0) / 1024 ** 2).toFixed(1)} MiB`;
 const post = (url, body = {}) => request(url, { method: 'POST', body: JSON.stringify(body) });
+const eventLabels = { created: '创建任务', existing_task_reused: '复用已有任务', execution_started: '开始执行', remote_started: '开始调用 115', remote_succeeded: '115 调用返回', remote_failed: '115 调用失败', remote_diagnostic: '115 查询来源', submit_intent: '已记录提交意图', transition: '阶段或状态变更', execution_failed: '本次执行失败或中断', execution_finished: '本次执行结束', retry_requested: '手动重试', canceled: '取消本地执行', confirmed: '确认导入', cleanup_started: '开始清理缓存', cleanup_succeeded: '缓存清理完成', cleanup_failed: '缓存清理失败', disconnected: '断开连接', preparation_started: '开始解压扫描', preparation_succeeded: '解压扫描完成', download_started: '开始准备下载文件', download_succeeded: '下载文件已就绪' };
 
 export default function MagnetImports({ spaces, currentSpaceId, onOpen, onChanged }) {
   const [data, setData] = useState(null), [id, setId] = useState(() => Number(new URLSearchParams(window.location.hash.split('?')[1]).get('task')) || null), [detail, setDetail] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
@@ -99,10 +100,19 @@ export default function MagnetImports({ spaces, currentSpaceId, onOpen, onChange
         <h2>任务 #{detail.id} · {states[detail.state]}</h2><p>{stages[detail.stage]}{detail.remoteStatus ? ` · ${detail.error ? '上次 115 状态：' : '115 '}${detail.remoteStatus}` : ''} · 目标空间：{spaces.find(s => s.id === detail.spaceId)?.name || `空间 #${detail.spaceId}（不可用）`}</p>
         <p className="magnet-task-name">115 任务名：{detail.remoteName || '等待 115 返回名称'}</p>
         <p>缓存 {bytes(detail.cacheBytes)} · 已导入 {detail.imported} 项{detail.stage === 'download' && ` · 下载文件 ${detail.files.filter(f => f.local).length}/${detail.files.length}`}</p>
-        <details><summary>来源与处理记录</summary><p className="magnet-source">{detail.source.original}</p><p>创建：{new Date(detail.createdAt).toLocaleString()} · 模板 v{detail.templateVersion} · 当前阶段：{stages[detail.stage]} · 重试次数：{detail.attempts || 0}</p></details>
+        <details><summary>来源与处理记录</summary><p className="magnet-source">{detail.source.original}</p><p>创建：{new Date(detail.createdAt).toLocaleString()} · 模板 v{detail.templateVersion} · 当前阶段：{stages[detail.stage]} · 重试次数：{detail.attempts || 0}</p>
+          <p>日志从功能启用后开始记录，此前的提交响应无法追溯。记录“提交意图”不表示 115 已接收任务。</p>
+          <a href={apiUrl(`/api/magnet-imports/${detail.id}/logs`)} download>导出完整日志</a>
+          {(detail.eventCount || 0) > (detail.events?.length || 0) && <p>显示最近 {detail.events.length} 条，共 {detail.eventCount} 条；完整历史可导出。</p>}
+          {!detail.events?.length ? <p>暂无执行日志。</p> : <ol className="magnet-event-log">{detail.events.map(event => {
+            const { id: eventId, at, type, stage, executionId, ...fields } = event;
+            return <li key={eventId}><time>{new Date(at).toLocaleString()}</time> · {eventLabels[type] || (type === 'resubmit_requested' ? '明确请求重新提交' : type)} · {stages[stage] || stage}{executionId && <small> · 执行 {executionId.slice(0, 8)}</small>}<pre>{JSON.stringify(fields, null, 2)}</pre></li>;
+          })}</ol>}
+        </details>
         {detail.error && <p role="status">{detail.error}</p>}
         {detail.cleanup === 'pending' && <p role="status">{detail.state === 'completed' ? '导入完成，缓存待清理' : '缓存待清理'}</p>}
         <div className="magnet-actions">
+          {detail.stage === 'submit' && (detail.submitIntent || detail.errorCode === 'SUBMISSION_REJECTED') && ['failed', 'attention', 'canceled'].includes(detail.state) && <button disabled={busy} onClick={() => { if (window.confirm('已在原 115 账号核对，确认没有这条离线任务？确认后会实时查询一次，若仍未找到就重新提交。')) act('resubmit', { confirmedAbsent: true }); }}>重新提交到 115</button>}
           {needsLogin && <button disabled={busy} onClick={() => setShowConnections(true)}>重新登录 115</button>}
           {['failed', 'attention', 'canceled'].includes(detail.state) && <button disabled={busy} onClick={() => act('retry')}>从当前阶段重试</button>}
           {!['canceled', 'completed'].includes(detail.state) && <button disabled={busy} onClick={() => act('cancel')}>取消本地执行</button>}

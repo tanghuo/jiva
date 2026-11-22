@@ -19,6 +19,9 @@ export const globalOptions = {
 };
 
 export const commands = [
+  { name: 'reference-imports preview', description: 'Preview a local pose repository; requires directory, spaceId and optional groupLimit/title', method: 'POST', route: '/api/reference-imports/preview', action: 'input', options: input },
+  { name: 'reference-imports get', args: ['id'], description: 'Read saved reference import progress', method: 'GET', route: '/api/reference-imports/:id' },
+  { name: 'reference-imports continue', args: ['id'], description: 'Confirm or explicitly resume an import; optional limit bounds this run', method: 'POST', route: '/api/reference-imports/:id/continue', action: 'input', options: input },
   { name: 'pair', description: 'Create a one-use browser pairing link valid for 60 seconds', action: 'pair' },
   { name: "video-analysis status", description: "Read video analysis configuration and jobs", method: "GET", route: "/api/video-analysis/status", options: { "video-id": integer("Filter by video ID", 1) } },
   { name: "video-analysis configure", description: "Save video analysis and visual encoder settings", method: "PUT", route: "/api/video-analysis/config", action: "input", options: input },

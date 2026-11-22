@@ -65,6 +65,11 @@ export function createElementService(repo, imageStore, videoStore) {
     setAlias: (payload) => repo.vocabulary.setAlias(vocabularyAlias(payload)),
     removeAlias: (kind, id) => repo.vocabulary.removeAlias(vocabularyKind(kind), elementId(id)),
     get: (id) => repo.get(id),
+    enableLearning: (id, snapshot, learning) => repo.enableLearning(id, snapshot, learning),
+    updateLearningStep: (id, value) => repo.updateLearningStep(id, value),
+    clarifyLearning: (id, snapshot, data) => repo.clarifyLearning(id, snapshot, data),
+    studyLearning: (id, snapshot, data) => repo.studyLearning(id, snapshot, data),
+    restartLearning: (id, value) => repo.restartLearning(id, value),
     setMaterial(payload) {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)
         || Object.keys(payload).some((key) => !["ids", "material"].includes(key))
@@ -73,6 +78,7 @@ export function createElementService(repo, imageStore, videoStore) {
       return repo.setMaterial([...new Set(payload.ids.map(elementId))], payload.material);
     },
     recordUsage: (id, payload) => repo.recordUsage(id, payload?.action),
+    frequentMaterials: (spaceId, pins = []) => repo.frequentMaterials(spaceId, Date.now() - 30 * 86400000, pins.map(elementId)),
     usage(query) {
       const from = query.get("from") === null ? 0 : Number(query.get("from"));
       const to = query.get("to") === null ? Date.now() + 1 : Number(query.get("to"));

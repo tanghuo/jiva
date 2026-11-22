@@ -89,7 +89,11 @@ export function indexToScrubRatio(index, total) {
 export function stripIndexFromScroll(offsets, scrollTop, viewportHeight) {
   const n = (offsets?.length || 1) - 1;
   if (n <= 0) return 0;
-  const mid = Math.max(0, scrollTop) + Math.max(1, viewportHeight) * 0.35;
+  const top = Math.max(0, scrollTop);
+  const first = findStripIndexAtOffset(offsets, top);
+  // A taller reading area must not skip a short image just navigated to.
+  const itemHeight = Math.max(1, offsets[first + 1] - offsets[first]);
+  const mid = top + Math.min(Math.max(1, viewportHeight), itemHeight) * 0.35;
   return findStripIndexAtOffset(offsets, mid);
 }
 

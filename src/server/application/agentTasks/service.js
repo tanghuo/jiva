@@ -1,17 +1,42 @@
-import { grokBuildImageExecutor, recoverGrokBuildImage } from '../executorsPort.js';
+import { Readable } from 'node:stream';
+import { generateDirectImage, grokBuildImageExecutor, recoverGrokBuildImage, generateGrokBuildVideo, recoverGrokBuildVideo } from '../executorsPort.js';
+import { validGrokVideoOptions, maxGeneratedVideoBytes } from '../../../shared/domain/grokVideo.js';
+import { maxImageConversationReferences } from '../../../shared/domain/agentWorkbench/attachments.js';
 import { grokBuildConfig, grokAspectRatios } from '../../../shared/domain/imageGeneration.js';
 import { agentError, requestKey } from '../../../shared/domain/agentWorkbench/contracts.js';
 import { workflowCallChain } from '../../../shared/domain/agentWorkbench/workflow.js';
 import { outputType, isRuntimeElement } from '../../../shared/domain/workflow/contracts.js';
 import { createWorkflowTaskBridge } from './workflowBridge.js';
 
-export function createAgentTaskService({ repo, sessions, store, wiki, workflow, executionConfig, enabled = () => true, imageExecutor = grokBuildImageExecutor }) {
+export function createAgentTaskService({ repo, sessions, store, wiki, workflow, executionConfig, enabled = () => true, imageConversationsEnabled = enabled, imageExecutor = grokBuildImageExecutor }) {
   const thisContent = async (id, sessionId) => { const artifact = repo.artifact(Number(id), Number(sessionId)); return { artifact, bytes: artifact.producer === 'workflow-ref' ? (await workflow.artifact(artifact.metadata.sourceArtifactId, artifact.metadata.sourceRunId, true)).bytes : await store.read(artifact) }; };
   const active = new Map(); let closing = false;
   repo.recover();
   const workflowBridge = workflow && createWorkflowTaskBridge({ repo, workflow, store });
   const expiryTimer = setInterval(() => repo.expire(), 30000); expiryTimer.unref();
   function owner(taskId, sessionId) { const task = repo.task(Number(taskId)); if (task.sessionId !== Number(sessionId)) throw agentError('TASK_DENIED', '任务不属于此会话', 404); return task; }
+  async function generate(task, op, context) {
+    const references = [];
+    if (task.executor.id === 'codex-direct') {
+      for (const id of op.input.referenceArtifactIds) {
+        const { artifact, bytes } = await thisContent(id, task.sessionId);
+        references.push(await store.imageReference(bytes, artifact.mimeType));
+      }
+      return generateDirectImage({ prompt: op.input.prompt, model: task.executor.settings.model, references }, context);
+    }
+    const directory = await store.attemptDirectory(task.attemptId);
+    for (const id of op.input.referenceArtifactIds) references.push(await store.materializeBytes((await thisContent(id, task.sessionId)).bytes, directory));
+    if (task.kind === 'video.generate') {
+      const { prompt, duration, resolution } = op.input;
+      return generateGrokBuildVideo({ image: references[0], prompt, duration, resolution }, { ...context, workspace: directory });
+    }
+    return imageExecutor.generate({ prompt: op.input.prompt, referencePaths: references, aspectRatio: op.input.aspectRatio }, { ...context, workspace: directory });
+  }
+  function saveResult(task, op, bytes, metadata) {
+    if (task.kind !== 'video.generate') return store.saveImage(bytes, metadata);
+    const { duration, resolution, referenceArtifactIds, prompt } = op.input;
+    return store.saveVideo(bytes, { ...metadata, duration, resolution, sourceArtifactId: referenceArtifactIds[0], prompt });
+  }
   async function run(task) {
     const controller = new AbortController(); active.set(task.id, { controller });
     let attempt;
@@ -19,11 +44,8 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       task = repo.start(task.id); attempt = task.attemptId;
       const op = repo.taskOperation(task.id);
       if (task.executor.id === 'workflow') { await workflowBridge.start(task, op, controller.signal); return; }
-      const directory = await store.attemptDirectory(attempt);
-      const references = [];
-      for (const id of op.input.referenceArtifactIds) references.push(await store.materializeBytes((await thisContent(id, task.sessionId)).bytes, directory));
-      const result = await imageExecutor.generate({ prompt: op.input.prompt, referencePaths: references, aspectRatio: op.input.aspectRatio }, {
-        config: task.executor.settings, workspace: directory, signal: controller.signal,
+      const result = await generate(task, op, {
+        config: task.executor.settings, signal: controller.signal,
         onDispatch(metadata) {
           controller.signal.throwIfAborted(); repo.dispatch(task.id, attempt);
           if (metadata) repo.progress(task.id, attempt, { metadata: { grokBuild: metadata }, remoteId: metadata.sessionId });
@@ -34,20 +56,22 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
         },
       });
       // A real completion wins a cancellation race. Save before setting succeeded.
-      const retrieval = await store.stageResult(attempt, result.bytes); repo.progress(task.id, attempt, { retrieval });
-      const artifact = await store.saveImage(result.bytes, { operationId: op.id });
+      const retrieval = await store.stageResult(attempt, result.bytes, task.kind === 'video.generate' ? maxGeneratedVideoBytes : undefined);
+      repo.progress(task.id, attempt, { retrieval });
+      const artifact = await saveResult(task, op, result.bytes, { operationId: op.id });
       repo.finish(task.id, attempt, 'succeeded', { saved: true, inWiki: false }, [artifact]);
     } catch (error) {
       if (attempt) {
         const actual = repo.task(task.id);
         const dispatched = actual.state === 'running' || actual.state === 'unknown';
-        repo.finish(task.id, attempt, dispatched ? 'unknown' : controller.signal.aborted ? 'cancelled' : 'failed', { error: error.message, code: error.code || 'TASK_ERROR', saved: false });
+        const state = error.unknown === false ? 'failed' : dispatched ? 'unknown' : controller.signal.aborted ? 'cancelled' : 'failed';
+        repo.finish(task.id, attempt, state, { error: error.message, code: error.code || 'TASK_ERROR', progress: '', saved: false });
       }
     } finally { active.delete(task.id); }
   }
   function schedule() {
-    if (closing || !enabled()) return;
-    for (const task of repo.queued()) if (!active.has(task.id) && active.size < 2) {
+    if (closing || !imageConversationsEnabled() && !enabled()) return;
+    for (const task of repo.queued()) if (!active.has(task.id) && active.size < 2 && (task.executor.imageConversation || task.kind === 'video.generate' ? imageConversationsEnabled() : enabled())) {
       // A worker may wait inside the shared adapter resource gate; dispatch stays
       // false until the adapter's onDispatch callback, immediately before spawn.
       const promise = run(task); const job = active.get(task.id); if (job) job.promise = promise;
@@ -93,8 +117,36 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
     list: sessionId => repo.list(Number(sessionId)),
     get: (id, sessionId) => owner(id, sessionId),
     operation(id, sessionId) { const value = repo.operation(id); if (value.sessionId !== Number(sessionId)) throw agentError('OPERATION_DENIED', '付费操作不属于此会话', 404); return value; },
-    submit(sessionId, turnId, value) {
-      if (!enabled() || closing) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
+    submitVideo(artifactId, sessionId, value) {
+      if (closing || !imageConversationsEnabled()) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
+      const source = repo.artifact(artifactId, sessionId);
+      if (source.type !== 'image' || !source.turnId || sessions.session(sessionId).purpose !== 'interactive') throw agentError('INVALID_VIDEO_SOURCE', '请选择工作台对话中的图片结果');
+      if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['operationId', 'prompt', 'duration', 'resolution'].includes(key)) ||
+          !/^[a-f0-9-]{36}$/.test(value.operationId || '') || !validGrokVideoOptions(value)) throw agentError('INVALID_VIDEO_REQUEST', '请检查视频时长、分辨率和动作提示词');
+      const previous = repo.findOperation(value.operationId);
+      const executor = previous?.executor || { id: 'grok-build', settings: grokBuildConfig(executionConfig().imageGeneration?.grokBuild) };
+      const op = repo.submitConfirmed({ operationId: value.operationId, sessionId, turnId: source.turnId, kind: 'video.generate',
+        input: { prompt: value.prompt.trim(), duration: value.duration, resolution: value.resolution, referenceArtifactIds: [source.id] }, executor });
+      schedule();
+      return op;
+    },
+    createImageTurnTask(turn, session) {
+      const prompt = turn.input.text, referenceArtifactIds = turn.input.artifactIds;
+      let op;
+      if (session.engine === 'codex-direct') {
+        if (closing || !imageConversationsEnabled()) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
+        if (referenceArtifactIds.length > maxImageConversationReferences) throw agentError('INVALID_REFERENCES', `参考图最多 ${maxImageConversationReferences} 张`);
+        for (const id of referenceArtifactIds) if (repo.artifact(id, session.id).type !== 'image') throw agentError('NOT_IMAGE', '生图对话只接受图片附件');
+        const { codexHome, reuseLocalAuth } = executionConfig().codexCli;
+        op = repo.submit({ sessionId: session.id, turnId: turn.id, kind: referenceArtifactIds.length ? 'image.edit' : 'image.generate',
+          input: { prompt, referenceArtifactIds }, executor: { id: session.engine, imageConversation: true, settings: { model: session.data.model, codexHome, reuseLocalAuth } } });
+      } else {
+        op = this.submit(turn.sessionId, turn.id, { prompt, referenceArtifactIds }, true);
+      }
+      return repo.decide(op.id, { decision: 'allow', hash: op.hash, requestKey: turn.requestKey }).taskId;
+    },
+    submit(sessionId, turnId, value, imageConversation = false) {
+      if (closing || !(imageConversation ? imageConversationsEnabled() : enabled())) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
       const turn = sessions.turn(Number(turnId));
       if (turn.sessionId !== Number(sessionId)) throw agentError('OWNER_MISMATCH', '轮次不属于此会话', 403);
       if (typeof value.prompt !== 'string' || !value.prompt.trim() || value.prompt.length > 12000 || value.executor && value.executor !== 'grok-build') throw agentError('INVALID_IMAGE_REQUEST', '请输入有效图片需求，目前支持 Grok Build 独立任务');
@@ -105,7 +157,7 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       const aspectRatio = value.aspectRatio || executionConfig().imageGeneration?.grokBuild?.aspectRatio || 'auto';
       if (!grokAspectRatios.includes(aspectRatio)) throw agentError('INVALID_RATIO', '不支持的图片比例');
       const settings = grokBuildConfig(executionConfig().imageGeneration?.grokBuild || { executable: 'grok', model: 'grok-4.6', aspectRatio: 'auto' });
-      return repo.submit({ operationId: value.operationId, sessionId: Number(sessionId), turnId: Number(turnId), kind: referenceArtifactIds.length ? 'image.edit' : 'image.generate', input: { prompt: value.prompt, referenceArtifactIds, aspectRatio }, executor: { id: 'grok-build', settings } });
+      return repo.submit({ operationId: value.operationId, sessionId: Number(sessionId), turnId: Number(turnId), kind: referenceArtifactIds.length ? 'image.edit' : 'image.generate', input: { prompt: value.prompt, referenceArtifactIds, aspectRatio }, executor: { id: 'grok-build', settings, ...(imageConversation && { imageConversation: true }) } });
     },
     decide(id, sessionId, value) { this.operation(id, sessionId); requestKey(value.requestKey); const result = repo.decide(id, value); schedule(); return result; },
     cancel(id, sessionId, value) { const task = owner(id, sessionId); requestKey(value.requestKey); const result = repo.cancel(task.id, value.revision); active.get(task.id)?.controller.abort(); if (task.executor.id === 'workflow') workflowBridge.cancel(result); return result; },
@@ -116,16 +168,20 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       if (task.state !== 'unknown' || !task.attemptId || active.has(task.id)) throw agentError('STATE_CONFLICT', '任务未停止或不处于待核查状态', 409);
       if (task.executor.id === 'workflow') return workflowBridge.reconcile(task);
       let bytes;
-      try { bytes = await store.stagedResult(task.attemptId, task.data.retrieval); }
+      const video = task.kind === 'video.generate';
+      try { bytes = await store.stagedResult(task.attemptId, task.data.retrieval, video ? maxGeneratedVideoBytes : undefined); }
       catch (error) {
+        if (task.executor.id === 'codex-direct' && error.code === 'ENOENT') throw agentError('RESULT_UNAVAILABLE', '本机没有收到完整图片。直连模式仅可取回本机暂存的结果，重新发送会发起新的生图请求。', 409);
+        if (video && error.code === 'ENOENT' && !task.data.metadata?.grokBuildOutput) throw agentError('RESULT_UNAVAILABLE', '本机还没有可取回的视频文件', 409);
         if (error.code !== 'ENOENT' || !task.data.metadata?.grokBuildOutput) throw error;
-        bytes = await recoverGrokBuildImage(task.data.metadata.grokBuildOutput);
+        bytes = await (video ? recoverGrokBuildVideo : recoverGrokBuildImage)(task.data.metadata.grokBuildOutput);
       }
-      const artifact = await store.saveImage(bytes, { reconciled: true });
+      const artifact = await saveResult(task, repo.taskOperation(task.id), bytes, { reconciled: true });
       return repo.finish(task.id, task.attemptId, 'succeeded', { saved: true, reconciled: true, inWiki: false }, [artifact]);
     },
     reexecute(id, sessionId, value) {
       requestKey(value.requestKey); const task = owner(id, sessionId);
+      if (task.executor.imageConversation) throw agentError('NEW_TURN_REQUIRED', '请在生图会话中发送新一轮请求', 409);
       if (!/^[a-f0-9-]{36}$/.test(value.operationId || '')) throw agentError('INVALID_OPERATION', '重试需要新的操作标识');
       const previous = repo.findOperation(value.operationId);
       if (previous) {
@@ -136,28 +192,47 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       return repo.submit({ operationId: value.operationId, sessionId: task.sessionId, turnId: task.turnId, kind: 'task.retry', input: { ...repo.taskOperation(task.id).input, taskId: task.id, revision: task.revision }, executor: task.executor });
     },
     artifact: (id, sessionId) => repo.artifact(Number(id), Number(sessionId)),
+    openVideo: artifact => store.openVideo(artifact),
     artifacts: id => repo.artifacts(Number(id)),
     async saveToWiki(id, sessionId) {
       const artifact = repo.artifact(Number(id), Number(sessionId)), receipt = repo.wikiReceipt(artifact.id);
       if (receipt) return receipt;
       if (artifact.type === 'file') throw agentError('UNSUPPORTED_ARTIFACT', '文件附件请下载原件，或让 Agent 读取后生成文字结果再存入 Wiki');
       const { bytes } = await this.content(artifact.id, sessionId);
-      const element = artifact.type === 'text' ? await wiki.create({ body: bytes.toString('utf8'), tags: [] }) : await wiki.importImage(bytes, `Agent-${artifact.hash.slice(0, 12)}.png`, []);
+      let element;
+      if (artifact.type === 'video') element = await wiki.importVideo(Readable.from([bytes]), `Agent-${artifact.id}.mp4`);
+      else if (artifact.type === 'text') element = await wiki.create({ body: bytes.toString('utf8'), tags: [] });
+      else element = await wiki.importImage(bytes, `Agent-${artifact.hash.slice(0, 12)}.png`, []);
       return repo.saveWikiReceipt(artifact.id, element.id);
     },
     async upload(id, bytes, file) {
-      if (!enabled() || closing) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
-      sessions.session(Number(id)); return repo.publishArtifact(Number(id), file ? await store.saveAttachment(bytes, file) : await store.saveImage(bytes, { source: 'user' }));
+      const session = sessions.session(Number(id));
+      if (closing || !(session.data.imageConversation ? imageConversationsEnabled() : enabled())) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
+      return repo.publishArtifact(session.id, file ? await store.saveAttachment(bytes, file) : await store.saveImage(bytes, { source: 'user' }));
     },
     prepareUpload: bytes => store.saveImage(bytes, { source: 'wiki-reference' }),
     publishUpload: (id, value) => repo.publishArtifact(id, value),
+    async publishCodexImage(sessionId, turnId, { itemId, bytes }, assertLive) {
+      const image = await store.saveImage(bytes, { source: 'codex-imagegen', itemId });
+      assertLive();
+      return repo.publishTurnImage(sessionId, turnId, image);
+    },
+    async codexImageReferences(ids, sessionId) {
+      const references = [];
+      for (const id of ids) {
+        const { artifact, bytes } = await thisContent(id, sessionId);
+        if (artifact.type !== 'image') throw agentError('NOT_IMAGE', '生图对话只接受图片附件');
+        references.push(await store.imageReference(bytes, artifact.mimeType));
+      }
+      return references;
+    },
     async modelImage(id, sessionId) { const value = await this.content(id, sessionId); if (value.artifact.type !== 'image') throw agentError('NOT_IMAGE', '此产物不是图片'); return store.previewImage(value.bytes); },
     async fileReference(id, sessionId) { return store.fileReference(repo.artifact(Number(id), Number(sessionId))); },
     async promptAttachments(ids, sessionId) {
       const images = [], texts = [], files = [];
       for (const id of ids) {
         const artifact = repo.artifact(Number(id), Number(sessionId));
-        if (artifact.type === 'file') { files.push(await store.fileReference(artifact)); continue; }
+        if (artifact.type === 'file' || artifact.type === 'video') { files.push(await store.fileReference(artifact)); continue; }
         const value = await this.content(id, sessionId);
         if (value.artifact.type === 'image') images.push(await store.previewImage(value.bytes));
         else texts.push(value.bytes.toString('utf8').slice(0, 64000));

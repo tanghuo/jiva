@@ -13,20 +13,40 @@ async function authFile(home) {
   catch (error) { if (error.code === "ENOENT") return null; throw codexAuthError(); }
 }
 
+function accessCredentials(auth, source) {
+  const token = auth?.tokens?.access_token, account = auth?.tokens?.account_id;
+  if (typeof account !== "string" || !/^[!-~]+$/.test(account) || typeof token !== "string" || !/^[!-~]+$/.test(token)) throw codexAuthError();
+  let claims;
+  try { claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")); } catch { throw codexAuthError(); }
+  if (!Number.isFinite(claims?.exp) || claims.exp * 1000 <= Date.now() + 60000 || rejectedTokens.get(source) === fingerprint(token)) throw codexAuthError();
+  return { accessToken: token, chatgptAccountId: account };
+}
+
+async function sharedAuthFile(source, home) {
+  const [auth, previous] = await Promise.all([authFile(source), authFile(home)]);
+  if (previous?.auth_mode === "chatgpt" && previous.tokens?.account_id !== auth?.tokens?.account_id) throw codexAuthError();
+  return auth;
+}
+
 // Desktop owns refresh tokens. Wiki receives only a short-lived access token,
 // via app-server's external-auth protocol; it must never refresh a copied login.
 export async function localCodexAuth(config) {
   const home = config.codexCli.codexHome;
   const source = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
   if (!home || !config.codexCli.reuseLocalAuth || path.resolve(home) === source) return null;
-  const [auth, previous] = await Promise.all([authFile(source), authFile(home)]);
-  if (previous?.auth_mode === "chatgpt" && previous.tokens?.account_id !== auth?.tokens?.account_id) throw codexAuthError();
+  const auth = await sharedAuthFile(source, home);
   if (auth?.auth_mode !== "chatgpt") return null;
-  const token = auth.tokens?.access_token, account = auth.tokens?.account_id;
-  let claims;
-  try { claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")); } catch { throw codexAuthError(); }
-  if (!account || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now() + 60000 || rejectedTokens.get(source) === fingerprint(token)) throw codexAuthError();
-  return { accessToken: token, chatgptAccountId: account };
+  return accessCredentials(auth, source);
+}
+
+// Read only the login selected in settings. Its owner remains responsible for refresh.
+export async function directImageAuth(codexCli) {
+  const source = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+  const home = path.resolve(codexCli.codexHome || source);
+  const shared = codexCli.reuseLocalAuth && home !== source;
+  const auth = shared ? await sharedAuthFile(source, home) : await authFile(home);
+  if (auth?.auth_mode && auth.auth_mode !== "chatgpt") throw codexAuthError();
+  return accessCredentials(auth, shared ? source : home);
 }
 
 export function rejectLocalCodexAuth(auth) {

@@ -166,7 +166,7 @@ test("pasted videos offer first-frame organization while staying unavailable as 
   await page.getByRole("button", { name: "打开内容：粘贴视频.webm", exact: true }).click();
   await page.getByRole("button", { name: "整理记录", exact: true }).click();
   const organization = page.getByRole("dialog", { name: "整理记录", exact: true });
-  await organization.getByText("整理会比较视频首帧", { exact: false }).waitFor();
+  await organization.getByText("按视频首帧查找相似内容。", { exact: true }).waitFor();
   await organization.getByRole("button", { name: "整理此内容", exact: true }).waitFor();
   await organization.getByRole("button", { name: "关闭整理记录", exact: true }).click();
   await openDetailMenu(page);

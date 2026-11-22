@@ -21,6 +21,12 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
     json(res, 200, wiki.usage(url.searchParams));
     return true;
   }
+  if (route === "/api/elements/frequent-materials") {
+    if (!allowUsageStats) throw httpError(403, "使用统计仅限本机查看");
+    if (method !== "GET") throw httpError(405, "Method not allowed");
+    json(res, 200, { elements: wiki.frequentMaterials(resolveRequestSpaceId(wiki, req, url), url.searchParams.getAll("pin")) });
+    return true;
+  }
   const cover = route.match(/^\/api\/elements\/([1-9]\d*)\/video-cover$/);
   if (cover) {
     const id = elementId(cover[1]);
@@ -103,7 +109,7 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
   if (route === "/api/elements") {
     if (method === "GET") {
       const query = elementQuery(url.searchParams);
-      if (query.sort === "usage" && !allowUsageStats) throw httpError(403, "使用统计仅限本机查看");
+      if (query.sort && query.sort !== "updated" && !allowUsageStats) throw httpError(403, "使用统计仅限本机查看");
       const includeDescription = Boolean(semantic && url.searchParams.get("semantic") === "1" && query.scope !== "trash");
       // Calibrated on local qwen3-embedding:0.6b queries; see docs/search-relevance.md.
       // Agent candidate retrieval keeps its broad top-K behavior.

@@ -1,5 +1,7 @@
 # CLI 与 agent 使用指南
 
+参考图集提供 `reference-imports preview/get/continue`，在本机显式选择空间后预览、确认或续传白模原图。参数与恢复规则见 [参考图集](reference-collections.md#命令行与接口)。
+
 视频自动分析提供 `video-analysis status/configure/probe/run/cancel/results/accept/reject` 命令；视觉检索提供 `visual search/index`。例如：
 
 ```powershell
@@ -209,7 +211,7 @@ node src/cli/main.js sharing enable
 node src/cli/main.js sharing disable
 ```
 
-共享开启后，同一局域网的设备可以访问 Wiki 内容和应用功能。
+共享开启后，局域网设备仍需配对；默认只读，可按设置开放内容编辑。Agent、配置及其他管理操作仍限本机，见 [局域网共享](usage.md#局域网共享)。
 
 ## 给 agent 的建议工作流
 

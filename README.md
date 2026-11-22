@@ -224,15 +224,17 @@ node tools/smoke-desktop.mjs --packaged
 
 ## 文档导航
 
-- [文档索引](docs/README.md)：使用指南、有效设计与文档整理记录。
+- [文档索引](docs/README.md)：当前指南、实现参考和待实施方案。
 - [使用与配置指南](docs/usage.md)：浏览、保存、关联、画布、工作台、整理、检索与共享的完整说明。
-- [Agent 工作台](docs/agent-workbench-usage.md)：当前的 Agent 入口。方案与进度见 [工作台重构](docs/agent-workbench-plan.md)。
+- [Agent 工作台](docs/agent-workbench-usage.md)：当前的 Agent 入口。
 - [CLI 使用指南](docs/cli.md)：命令、参数、分页、错误与重试规则。
-- [聊天生图配置](docs/image-generation.md)：Codex CLI、ChatGPT 网页版、ComfyUI 与 Grok Build。
+- [生图与执行器](docs/image-generation.md)：工作台独立图片任务与工作流图片节点。
 - [工作台引擎](docs/chat-engines.md)：Grok、Codex、Antigravity 的连接与会话。
 - [视频分析与相似素材设计](docs/video-auto-annotation-design.md)、[视频首帧整理](docs/video-first-frame-organization.md)。
 - [语义检索设计](docs/semantic-retrieval-design.md)、[搜索相关性](docs/search-relevance.md)。
 - [Token 用量](docs/token-usage.md)。
-- [元素生命周期](docs/element-lifecycle-design.md)、[关联方向](docs/relation-directions-design.md)、[名称归一](docs/vocabulary-design.md)。
+- [关联方向](docs/relation-directions-design.md)、[名称归一](docs/vocabulary-design.md)。
+
+- [参考图集方案](docs/reference-collections-design.md)：待实施；为现有图集增加分组、筛选和多视角浏览，首批适配姿势数据。
 
 设计文档包含历史方案与验证边界；日常使用以当前界面、项目首页和使用指南为准。

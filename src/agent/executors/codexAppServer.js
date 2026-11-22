@@ -21,7 +21,7 @@ export function chatFeatureArgs(config) {
   return args;
 }
 
-export async function startCodexAppServer(config, { cwd, onNotification = () => {}, onToolCall, onRequest, onExit = () => {}, configurationOnly = false, restricted = false, workbench = false, quotaOnly = false, configOverrides = [], signal }) {
+export async function startCodexAppServer(config, { cwd, onNotification = () => {}, onToolCall, onRequest, onExit = () => {}, configurationOnly = false, restricted = false, workbench = false, imageConversation = false, quotaOnly = false, configOverrides = [], signal }) {
   signal?.throwIfAborted();
   const command = await resolveCodexCommand(config);
   const env = await codexEnvironment(config, { shareCapabilities: !configurationOnly && !restricted && !workbench });
@@ -30,7 +30,8 @@ export async function startCodexAppServer(config, { cwd, onNotification = () => 
   if (auth) args.push("-c", 'cli_auth_credentials_store="ephemeral"');
   if (restricted) {
     args.push("-c", "project_doc_max_bytes=0", ...await codexMcpOverrides(env));
-    for (const feature of ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent", "browser_use", "in_app_browser", "image_generation", "skill_search", "view_image"]) args.push("--disable", feature);
+    for (const feature of ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent", "browser_use", "in_app_browser", "skill_search", "view_image"]) args.push("--disable", feature);
+    args.push(imageConversation ? '--enable' : '--disable', 'image_generation');
   } else if (workbench) {
     args.push(...await codexMcpOverrides(env));
     for (const feature of ['apps', 'plugins', 'hooks', 'multi_agent', 'browser_use', 'in_app_browser', 'image_generation', 'skill_search', 'view_image']) args.push('--disable', feature);

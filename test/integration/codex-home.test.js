@@ -7,7 +7,7 @@ import { createServer, fetch } from "../helpers/authenticatedServer.js";
 import { defaultOrganizationConfig } from "../../src/shared/domain/organization.js";
 import { codexEnvironment, codexMcpOverrides } from "../../src/agent/executors/codexEnvironment.js";
 import { parse } from "smol-toml";
-import { localCodexAuth } from "../../src/agent/executors/codexLocalAuth.js";
+import { directImageAuth, localCodexAuth } from "../../src/agent/executors/codexLocalAuth.js";
 
 test("Wiki worker isolates the default Codex home and honor overrides", { timeout: 20000 }, async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "wiki-codex-home-"));
@@ -167,12 +167,14 @@ test("managed ChatGPT authentication reads current desktop access tokens without
   assert.equal(await readFile(sourcePath, "utf8"), fresh);
   assert.deepEqual(await readdir(home), ["auth.json"]);
   assert.deepEqual(await localCodexAuth(config), { accessToken: JSON.parse(fresh).tokens.access_token, chatgptAccountId: "same-account" });
+  assert.deepEqual(await directImageAuth(config.codexCli), await localCodexAuth(config));
   const newer = auth("same-account", 7200);
   await writeFile(sourcePath, newer);
   assert.equal((await localCodexAuth(config)).accessToken, JSON.parse(newer).tokens.access_token);
   for (const [local, current] of [[fresh, auth("another-account", -3600)],
     [expired, expired], ['{"unknown":"format"}', expired], [fresh, 'not-json']]) {
     await writeFile(sourcePath, local); await writeFile(targetPath, current);
+    await assert.rejects(directImageAuth(config.codexCli), { code: "AUTH_REQUIRED" });
     await assert.rejects(codexEnvironment(config), { code: "AUTH_REQUIRED" });
     assert.equal(await readFile(targetPath, "utf8"), current);
   }
