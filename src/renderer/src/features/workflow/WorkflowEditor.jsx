@@ -224,7 +224,15 @@ export default function WorkflowEditor({ definition, onChange, onPreview, issues
   }, [definition.nodes, graph.nodes, graph.layout?.groups, nodeViews, scope, selectedIds, enterScope, issueIds]);
   const edges = useMemo(() => graph.nodes.flatMap((n) => bindings(n).filter(({ binding }) => binding?.kind === 'output' && binding.nodeId).map(({ field, binding }, index) => ({ id: `${scope || 'root'}:${n.id}:${field}:${index}`, selected: selectedEdgeIds.includes(`${scope || 'root'}:${n.id}:${field}:${index}`), source: binding.nodeId, sourceHandle: outputPortName(graph.nodes.find((source) => source.id === binding.nodeId), binding.port), target: n.id, targetHandle: bindingHandle(field), label: binding.path?.length ? binding.path.join('.') : undefined, reconnectable: true, interactionWidth: 28, data: { field } }))), [graph, scope, selectedEdgeIds]);
   const current = graph.nodes.find((n) => n.id === selected), ports = current && inputPorts(current);
-  function remove(ids) { updateGraph({ ...graph, nodes: graph.nodes.filter((n) => !ids.includes(n.id)) }); setSelected(null); }
+  function remove(ids) {
+    const next = inferGraphTypes({ ...graph, nodes: graph.nodes.filter((node) => !ids.includes(node.id)) }, parent);
+    const updated = parent ? { ...definition, nodes: definition.nodes.map((node) => node.id === scope ? { ...node, config: { ...node.config, body: next } } : node) } : next;
+    if (updated.resultSteps) {
+      const live = new Set(workflowSteps(updated).map((step) => step.node.id));
+      updated.resultSteps = updated.resultSteps.filter((id) => live.has(id));
+    }
+    commit(updated); setSelected(null);
+  }
   function paste() {
     if (!clipboard.current?.length) return;
     const mapping = Object.fromEntries(clipboard.current.map((n) => [n.id, `n_${crypto.randomUUID().slice(0, 8)}`]));

@@ -71,7 +71,19 @@ test('workbench keeps menus, long titles and activity usable across window sizes
   await page.getByRole('dialog', { name: '选择项目', exact: true }).getByRole('button', { name: '新建项目', exact: true }).click();
   const createDialog = page.getByRole('dialog', { name: '创建项目', exact: true });
   await inside(createDialog);
-  assert.deepEqual(await createDialog.evaluate(n => { const style = getComputedStyle(n); return [style.backgroundColor, style.backdropFilter]; }), ['rgb(255, 255, 255)', 'none']);
+  const workbenchPalette = () => page.locator('.wiki-main.workbench-page').evaluate(n => {
+    const style = getComputedStyle(n);
+    return [style.backgroundColor, style.colorScheme];
+  });
+  const [paper, lightScheme] = await workbenchPalette();
+  assert.equal(lightScheme, 'light');
+  assert.deepEqual(await createDialog.evaluate(n => [getComputedStyle(n).backgroundColor, getComputedStyle(n).backdropFilter]), [paper, 'none']);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const [night, darkScheme] = await workbenchPalette();
+  assert.equal(darkScheme, 'dark');
+  assert.notEqual(night, paper);
+  assert.equal(await createDialog.evaluate(n => getComputedStyle(n).backgroundColor), night);
+  await page.emulateMedia({ colorScheme: 'light' });
   await createDialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
   await page.screenshot({ path: '.local/workbench-ui/audit-create-project.png' });
   await page.getByRole('button', { name: '关闭创建项目', exact: true }).click();

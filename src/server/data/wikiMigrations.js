@@ -7,8 +7,9 @@ import { migrateMagnetImport } from './magnetImportMigration.js';
 import { migrateMagnetImportLog } from './magnetImportLogMigration.js';
 import { migrateRetireChat } from './retireChatMigration.js';
 import { migrateWorkflow } from "./workflowMigration.js";
-import { migrateAgentWorkbench } from './agentWorkbenchMigration.js';
+import { migrateAgentWorkbench, migrateAgentImageRedraws } from './agentWorkbenchMigration.js';
 import { migrateAgentSessionUnread } from './agentSessionUnreadMigration.js';
+import { migratePromptLibrary } from './promptLibrary.js';
 import { migrateAgentWiki } from './agentWikiMigration.js';
 import { migrateAgentDraftRequests, migrateAgentDraftImageContext } from './agentDraftRequestMigration.js';
 import { migrateAgentWorkflow } from './agentWorkflowMigration.js';
@@ -229,6 +230,8 @@ export const wikiMigrations = [
   { versions: [53], run: migrateReferenceCollections },
   { versions: [54], run: migrateAgentDraftImageContext },
   { versions: [55], run: migrateAgentSessionUnread },
+  { versions: [56], run: migratePromptLibrary },
+  { versions: [57], run: migrateAgentImageRedraws },
 ];
 const knownVersions = new Set(wikiMigrations.flatMap((step) => step.versions));
 export const latestWikiVersion = Math.max(...knownVersions);

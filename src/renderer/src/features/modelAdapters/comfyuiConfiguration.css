@@ -1,3 +1,4 @@
+.qwen-chat-parameters{display:grid;gap:22px}.qwen-chat-parameters>.comfyui-section+.comfyui-section{border-top:1px solid var(--line);padding-top:18px}
 .comfyui-summary{display:grid;gap:8px;min-width:0}.comfyui-summary strong{font-size:12px;overflow-wrap:anywhere}.comfyui-summary small{color:var(--muted)}
 .comfyui-dialog{width:min(1080px,calc(100vw - 40px));max-width:none;max-height:calc(100dvh - 40px);padding:0;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-sizing:border-box;overflow:hidden;font-size:14px}
 .comfyui-dialog[open]{display:flex;flex-direction:column}.comfyui-dialog::backdrop{background:var(--overlay)}

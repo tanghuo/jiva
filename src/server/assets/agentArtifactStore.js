@@ -76,6 +76,10 @@ export function createAgentArtifactStore(dataDir) {
     async modelImage(artifact) {
       return this.previewImage(await this.read(artifact));
     },
+    thumbnail(input) {
+      return sharp(input, { limitInputPixels: 40000000 }).rotate()
+        .resize({ width: 400, height: 300, fit: 'inside', withoutEnlargement: true }).webp({ quality: 75 }).toBuffer();
+    },
     async imageReference(input, mimeType) {
       const limit = 2 * 1024 * 1024;
       if (input.length <= limit) return { type: 'image', mimeType, data: input.toString('base64') };

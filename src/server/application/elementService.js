@@ -54,6 +54,7 @@ export function createElementService(repo, imageStore, videoStore) {
       if (!repo.spaces) throw elementError("当前库不支持空间", 500);
       return repo.spaces.remove(id);
     },
+    previewMove: (fromSpaceId, payload) => repo.spaces.previewMove(fromSpaceId, payload),
     moveElements: (fromSpaceId, payload) => {
       if (!repo.spaces) throw elementError("当前库不支持空间", 500);
       return repo.spaces.moveElements(fromSpaceId, payload);
@@ -94,10 +95,10 @@ export function createElementService(repo, imageStore, videoStore) {
     updateMarker: (id, payload) => repo.markers.update(id, videoMarkerInput(payload, { update: true, existingTags: repo.markers.get(id).tags })),
     deleteMarker: (id, payload) => repo.markers.remove(id, markerRevision(payload.revision)),
     videoReferences: (id, query) => repo.markers.references(id, query),
-    create(payload) {
+    create(payload, creationSource = "manual") {
       const { material = false, spaceId, ...content } = payload;
       if (typeof material !== "boolean") throw elementError("无效的素材标记");
-      return repo.createText({ ...elementContent(content), material, creationSource: "manual", spaceId });
+      return repo.createText({ ...elementContent(content), material, creationSource, spaceId });
     },
     update: (id, payload) => repo.update(id, elementContent(payload, repo.get(id))),
     trash: (id) => repo.trash(id),
@@ -145,7 +146,7 @@ export function createElementService(repo, imageStore, videoStore) {
       const file = repo.image(id, { trash });
       return { bytes: await imageStore.thumbnail(file.storageKey, width === null ? undefined : Number(width), { foreground, regenerate }), contentType: "image/webp" };
     },
-    async importImage(bytes, name, inputTags = [], material = false, spaceId, albumId, commit = (write) => write()) {
+    async importImage(bytes, name, inputTags = [], material = false, spaceId, albumId, commit = (write) => write(), creationSource = "manual") {
       if (importing >= 2) throw elementError("正在保存图片，请稍后重试", 503);
       const tags = elementTags(inputTags);
       const originalName = name.split(/[\\/]/).pop().slice(0, 240) || "图片";
@@ -157,7 +158,7 @@ export function createElementService(repo, imageStore, videoStore) {
           file.contentHash = createHash("sha256").update(bytes).digest("hex");
           const existing = albumId ? null : repo.findImageByHash(file.contentHash, spaceId);
           const missingStorageKey = existing && !existing.deleted_at && !await imageStore.exists(existing.storage_key) ? existing.storage_key : undefined;
-          result = commit(() => repo.importImage({ tags, material, creationSource: "manual", spaceId, albumId }, file, missingStorageKey));
+          result = commit(() => repo.importImage({ tags, material, creationSource, spaceId, albumId }, file, missingStorageKey));
         }
         catch (error) { await imageStore.remove(file.storageKey).catch(() => {}); throw error; }
         // The import is committed: a failed cleanup of the duplicate copy must not report failure.
@@ -174,7 +175,7 @@ export function createElementService(repo, imageStore, videoStore) {
       const file = repo.image(id);
       return readEmbeddedPrompt(await imageStore.read(file.storageKey));
     },
-    async importVideo(stream, name, inputTags = [], material = false, spaceId) {
+    async importVideo(stream, name, inputTags = [], material = false, spaceId, commit = (write) => write(), creationSource = "manual") {
       if (importingVideos >= 2) throw elementError("正在保存视频，请稍后重试", 503);
       const tags = elementTags(inputTags);
       const filename = name.split(/[\\/]/).pop();
@@ -188,7 +189,7 @@ export function createElementService(repo, imageStore, videoStore) {
         try {
           const existing = repo.findVideoByHash(file.contentHash, spaceId);
           const missingStorageKey = existing && !existing.deleted_at && !await videoStore.exists(existing.storage_key) ? existing.storage_key : undefined;
-          result = repo.importVideo({ tags, material, creationSource: "manual", spaceId }, file, missingStorageKey);
+          result = commit(() => repo.importVideo({ tags, material, creationSource, spaceId }, file, missingStorageKey));
         } catch (error) { await videoStore.remove(file.storageKey).catch(() => {}); throw error; }
         // Committed: a failed cleanup of the duplicate upload must not turn success into an error.
         if (!result.keepFile) await videoStore.remove(file.storageKey).catch((error) => console.error("[jiva] duplicate video cleanup failed:", error.message));

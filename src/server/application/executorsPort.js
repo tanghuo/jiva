@@ -18,6 +18,7 @@ export { describeCodexWorkbench } from '../../agent/engines/codexWorkbench.js';
 export { describeAntigravityWorkbench } from '../../agent/engines/antigravityWorkbench.js';
 export { callRestrictedGrok } from '../../agent/engines/grokRestricted.js';
 export { terminateProcessTree } from '../../agent/executors/processTree.js';
+export { acquireExternalResource } from '../../agent/executors/resourceGate.js';
 export { workbenchGitSnapshot } from '../../agent/engines/workbenchGit.js';
 export { readCodexQuota } from '../../agent/executors/codexQuota.js';
 export { readGrokQuota } from '../../agent/executors/grokQuota.js';

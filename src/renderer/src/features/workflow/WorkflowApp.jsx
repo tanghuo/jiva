@@ -8,14 +8,16 @@ import WorkflowArtifactImages from './WorkflowArtifactImages.jsx';
 import WorkflowTextField from './WorkflowTextField.jsx';
 import RuntimeGenerationParameters, { generationParameterConfig, withGenerationParameters } from '../modelAdapters/RuntimeGenerationParameters.jsx';
 import { workflowReferenceImages } from './workflowReferenceImages.js';
-import { outputType, isRuntimeElement, editableDefinition, matchesType } from '../../../../shared/domain/workflow/contracts.js';
+import { outputType, isRuntimeElement, editableDefinition, matchesType, runtimeInputProblem } from '../../../../shared/domain/workflow/contracts.js';
 import { inferGraphTypes } from './workflowBindings.js';
 import { workflowSteps, stepLabel, isPreparationInput, workflowIssues, missingFixedContent } from './workflowLabels.js';
 import { workflowTemplates } from '../../../../shared/domain/workflow/examples.js';
+import { qwenReferenceDefinition, qwenReferenceName, qwenReferencePath } from '../../../../shared/domain/workflow/qwenMultiReference.js';
 import { planFromPrompt } from './workflowPlanner.js';
 import PageHeader from '../../ui/PageHeader.jsx';
 import { DialogFrame } from '../../ui/ConfirmDialog.jsx';
-import { Plus } from 'lucide-react';
+import { ChevronRight, Images, Plus, Workflow } from 'lucide-react';
+import { EmptyState } from '../../ui/Notice.jsx';
 import './workflow.css';
 import { Button } from '../../ui/Button.jsx';
 
@@ -86,7 +88,7 @@ function RunSnapshot({ snapshot, fallbackDefinition }) {
   })}<p>这是开始时提交的内容。修改流程或再运行一次都会另开一次运行，不影响这次的结果。</p></aside>;
 }
 export default function WorkflowApp() {
-  const [list, setList] = useState([]), [workflow, setWorkflow] = useState(null), [definition, setDefinition] = useState(null), [name, setName] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState(''), [errors, setErrors] = useState([]), [busy, setBusy] = useState(false), [mode, setMode] = useState('edit'), [runId, setRunId] = useState(null), [inputForm, setInputForm] = useState(false), [inputs, setInputs] = useState({}), [sample, setSample] = useState(false), [dirty, setDirty] = useState(false), [showArchived, setShowArchived] = useState(false), [history, setHistory] = useState([]), [snapshot, setSnapshot] = useState(null);
+  const [list, setList] = useState(null), [workflow, setWorkflow] = useState(null), [definition, setDefinition] = useState(null), [name, setName] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState(''), [errors, setErrors] = useState([]), [busy, setBusy] = useState(false), [mode, setMode] = useState('edit'), [runId, setRunId] = useState(null), [inputForm, setInputForm] = useState(false), [inputs, setInputs] = useState({}), [sample, setSample] = useState(false), [dirty, setDirty] = useState(false), [showArchived, setShowArchived] = useState(false), [history, setHistory] = useState([]), [snapshot, setSnapshot] = useState(null);
   const [runCount, setRequestedRunCount] = useState(1);
   const [saveRunDefaults, setSaveRunDefaults] = useState(false);
   useEffect(() => { setRequestedRunCount(1); }, [workflow?.id, runId, inputForm]);
@@ -106,7 +108,7 @@ export default function WorkflowApp() {
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
   }, [inputForm]);
   const latestSource = useRef(null);
-  latestSource.current = { workflow, definition, name };
+  latestSource.current = { workflow, definition, name, dirty, inputForm };
   const [activeInputId, setActiveInputId] = useState(null);
   const [adapters, setAdapters] = useState([]);
   useEffect(() => { let alive = true; request('/api/workflow-node-types').then((result) => { if (alive) setAdapters(result.adapters); }).catch((reason) => { if (alive) setError(reason.message); }); return () => { alive = false; }; }, []);
@@ -117,28 +119,62 @@ export default function WorkflowApp() {
     return { id: run.id, inputs: run.inputs, definition: run.definition, inputArtifacts: run.inputArtifacts };
   }), []);
   const [focusNodeId, setFocusNodeId] = useState(null);
+  const [reviewLink, setReviewLink] = useState(null);
   const [locate, setLocate] = useState(null), [prep, setPrep] = useState(null);
   const [buildPrompt, setBuildPrompt] = useState('');
   const [promptPlan, setPromptPlan] = useState(null);
+  const [noMatch, setNoMatch] = useState(false);
+  function findTemplate(review) {
+    const plan = planFromPrompt(buildPrompt, {
+      textAdapter: adapters.find((a) => a.nodeType === 'model')?.id || 'grok-text',
+      imageAdapter: adapters.find((a) => a.nodeType === 'image.generate')?.id || 'grok-build',
+    }, review);
+    setPromptPlan(plan); setNoMatch(!plan);
+  }
+  async function useTemplate(name, definition) {
+    const created = await post('/api/workflows', { name, definition });
+    setPromptPlan(null); setBuildPrompt(''); setNoMatch(false); setCreating(false);
+    beginRun(false, adopt(created));
+  }
   const [creating, setCreating] = useState(false);
   const [generationParameters, setGenerationParameters] = useState({});
-  async function refresh() { setList((await request('/api/workflows')).workflows); }
-  useEffect(() => { refresh().catch((reason) => setError(reason.message)); }, []);
+  async function refresh() {
+    const { workflows } = await request('/api/workflows');
+    if (!Array.isArray(workflows)) throw new Error('工作流列表读取失败，请重新读取。');
+    setList(workflows);
+  }
+  function loadList() {
+    setError('');
+    refresh().catch((reason) => setError(reason.message));
+  }
+  useEffect(() => { loadList(); }, []);
   useEffect(() => { const warn = (event) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } }; window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn); }, [dirty]);
   function adopt(loaded, extra = {}) {
     const edited = inferGraphTypes(editableDefinition(loaded.definition));
     const source = { workflow: loaded, definition: edited, name: loaded.name, dirty: JSON.stringify(edited) !== JSON.stringify(loaded.definition), history: loaded.runs || [] };
     setWorkflow(source.workflow); setDefinition(source.definition); setName(source.name); setDirty(source.dirty); setHistory(source.history);
-    setErrors([]); setNotice(''); setFocusNodeId(null); setInputForm(false); setPrep(null); setLocate(null); setSnapshot(null); setRunId(extra.runId ?? null); setMode(extra.mode ?? 'edit');
+    setErrors([]); setNotice(''); setFocusNodeId(null); setReviewLink(null); setInputForm(false); setPrep(null); setLocate(null); setSnapshot(null); setRunId(extra.runId ?? null); setMode(extra.mode ?? 'edit');
     return source;
   }
   function open(loaded) { return adopt(loaded); }
   useEffect(() => {
     let alive = true;
+    let sequence = 0;
     async function openLinkedRun() {
-      const id = new URLSearchParams(window.location.hash.split('?')[1] || '').get('run');
+      const current = ++sequence;
+      if (!location.hash.startsWith('#workflow?')) return;
+      const params = new URLSearchParams(location.hash.split('?')[1]);
+      const id = params.get('run');
       if (!id || !/^\d+$/.test(id)) return;
-      try { const run = await request(`/api/workflow-runs/${id}`), loaded = await request(`/api/workflows/${run.workflowId}`); if (alive) adopt(loaded, { mode: 'run', runId: run.id }); }
+      try { const run = await request(`/api/workflow-runs/${id}`), loaded = await request(`/api/workflows/${run.workflowId}`); if (alive && current === sequence) {
+        const draft = latestSource.current;
+        if ((draft.dirty || draft.inputForm) && !window.confirm('打开这次运行会离开当前工作流编辑页。要放弃当前修改并前往审核吗？')) {
+          window.history.replaceState(window.history.state, '', '#workflow');
+          return;
+        }
+        adopt(loaded, { mode: 'run', runId: run.id });
+        setFocusNodeId(params.get('step')); setReviewLink(params.has('review') ? { id: Number(params.get('review')), index: Number(params.get('index')) } : null);
+      } }
       catch (error) { if (alive) setError(error.message); }
     }
     void openLinkedRun(); window.addEventListener('hashchange', openLinkedRun);
@@ -198,6 +234,19 @@ export default function WorkflowApp() {
     leavePreparation(); setMode('edit');
     setLocate({ nodeId: issue.nodeId, scope: issue.scope, nonce: Date.now() });
   }
+  async function openFromList(id) {
+    const loaded = await request(`/api/workflows/${id}`);
+    const source = open(loaded);
+    if (loaded.archivedAt) return;
+    let previous = null;
+    if (loaded.runs?.length) {
+      try {
+        const run = await request(`/api/workflow-runs/${loaded.runs[0].id}`);
+        previous = { id: run.id, inputs: run.inputs, definition: run.definition, inputArtifacts: run.inputArtifacts };
+      } catch { /* The draft can still be prepared if the previous run is unavailable. */ }
+    }
+    await beginRun(false, source, previous);
+  }
   async function runFromList(id) { const source = adopt(await request(`/api/workflows/${id}`)); await beginRun(false, source); }
   async function openLatest(id) {
     const loaded = await request(`/api/workflows/${id}`);
@@ -243,9 +292,12 @@ export default function WorkflowApp() {
   const inputSteps = steps.filter((step) => step.depth === 0 && isPreparationInput(step.node));
   const editableInputSteps = inputSteps.filter((step) => isRuntimeElement(step.node) || outputType(step.node).includes('image') || emptyFixed(step.node) || prep?.unlocked.includes(step.node.id));
   const presetInputSteps = inputSteps.filter((step) => !editableInputSteps.includes(step));
+  const missingFixed = new Set(missingFixedContent(definition).map((node) => node.id));
+  const inputProblems = new Map(inputSteps.map(({ node }) => [node.id, isRuntimeElement(node)
+    ? runtimeInputProblem(node, inputs[node.config.parameter]) : missingFixed.has(node.id) ? '还没有填写' : '']));
   const blockers = [
+    ...inputSteps.filter(({ node }) => inputProblems.get(node.id)).map((step) => ({ key: 'input:' + step.node.id, label: stepLabel(step), message: inputProblems.get(step.node.id), action: '去填写', run: () => locateInput(step.node.id) })),
     ...issues.map((issue) => ({ key: issue.key, label: issue.label, message: issue.message, action: '去修改', run: () => goFix(issue) })),
-    ...missingFixedContent(definition).map((node) => { const step = inputSteps.find((item) => item.node.id === node.id); return { key: 'missing:' + node.id, label: step ? stepLabel(step) : '固定内容', message: '还没有填写', action: '去填写', run: () => locateInput(node.id) }; }),
   ];
   function locateInput(id) {
     const card = inputCards.current.get(id);
@@ -278,27 +330,29 @@ export default function WorkflowApp() {
       <WorkflowContentField compact showImageHelp showLabel={false} label={label} type={outputType(node)} value={runtime ? inputs[node.config.parameter] : node.config.default}
         renderText={!runtime && outputType(node) === 'text' ? (text) => <WorkflowTextField allowReferences={false} label={label} parts={node.config.parts || [{ kind: 'text', text }]} nodes={definition.nodes} selected={node.id} onChange={(parts) => updateFixed(node, { parts })} /> : undefined}
         onChange={(value) => runtime ? setInputs((all) => ({ ...all, [node.config.parameter]: value })) : updateFixed(node, { default: value, parts: undefined })} /></>}
+      {runtime && inputProblems.get(node.id) && <small className="workflow-field-error">{inputProblems.get(node.id)}</small>}
     </section>;
 
   }
   return <main ref={appRef} id="main-content" className="workflow-app" data-c-surface="workflow" data-preparing={inputForm || undefined}><PageHeader title={workflow ? name : '工作流'}
       subtitle={undefined}
       back={workflow ? { label: '工作流列表', ariaLabel: '返回工作流列表', disabled: busy, onClick: backToList } : undefined}
-      /* 运行 is the page action, not a tab: rightmost in the header. It steps down to a normal button while the run form (开始运行) or a run's rerun bar (运行) owns the primary. */
-      actions={workflow ? <Button variant={inputForm || (mode === 'run' && runId) ? 'secondary' : 'primary'} className="workflow-run-action" disabled={busy || !!workflow.archivedAt || (!!issues.length && mode === 'edit')} title={issues.length && mode === 'edit' ? '先处理下方列出的问题' : undefined} onClick={() => perform(() => beginRun(false, sourceNow(), snapshot))}>{!inputForm && mode === 'run' && runId ? '准备新运行' : '运行'}</Button>
-        : <Button variant="primary" disabled={busy} onClick={() => setCreating(true)}><Plus size={16} />新建工作流</Button>}
+      actions={workflow ? !inputForm && <Button variant={mode === 'run' && runId ? 'secondary' : 'primary'} className="workflow-run-action" disabled={busy || !!workflow.archivedAt || (!!issues.length && mode === 'edit')} title={issues.length && mode === 'edit' ? '先处理下方列出的问题' : undefined} onClick={() => perform(() => beginRun(false, sourceNow(), snapshot))}>{!inputForm && mode === 'run' && runId ? '准备新运行' : '运行'}</Button>
+        : <Button variant="primary" disabled={busy} onClick={() => { setError(''); setCreating(true); }}><Plus size={16} />新建工作流</Button>}
       tabs={workflow ? <div className="workflow-view-tabs ui-tabs" role="group" aria-label="工作流页面">
         <button type="button" aria-selected={mode === 'run' && !inputForm} aria-pressed={mode === 'run' && !inputForm} onClick={() => { leavePreparation(); setMode('run'); setRunId(null); request(`/api/workflows/${workflow.id}`).then((loaded) => setHistory(loaded.runs)).catch((reason) => setError(reason.message)); }}>运行记录{history.length ? `（${history.length}）` : ''}</button>
         <button type="button" aria-selected={mode === 'edit'} aria-pressed={mode === 'edit'} onClick={() => { leavePreparation(); setMode('edit'); }}>修改流程</button>
       </div> : undefined} />
-    {error && <p className="workflow-error" role="alert">{error}</p>}{notice && <p className="workflow-notice" role="status">{notice}</p>}
+    {error && !creating && <p className="workflow-error" role="alert">{error}</p>}{notice && <p className="workflow-notice" role="status">{notice}</p>}
     {!workflow ? <section className="workflow-home" aria-label="工作流首页">
-      <a className="workflow-template" href="#imports"><strong>磁力导入图集</strong><span>内置模板 · 115 获取文件，预览并确认导入</span></a>
+      <a className="workflow-template" href="#imports"><Images size={22} aria-hidden="true" /><span><strong>磁力导入图集</strong><small>通过 115 获取文件，预览后导入</small></span><ChevronRight size={18} aria-hidden="true" /></a>
       <section className="workflow-list" aria-label="我的工作流">
-        <header className="workflow-list-head"><h2>我的工作流</h2></header>
-        <div className="workflow-card-grid">{list.filter((item) => showArchived || !item.archivedAt).map((item) => (
+        <header className="workflow-list-head"><h2>我的工作流</h2>
+          {list?.some((item) => item.archivedAt) && <label className="workflow-archive-filter"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} />显示已归档</label>}
+        </header>
+        <div className="workflow-card-grid">{list?.filter((item) => showArchived || !item.archivedAt).map((item) => (
           <article key={item.id} className="workflow-home-card">
-            <button type="button" className="workflow-list-title" disabled={busy} onClick={() => perform(async () => { const loaded = await request(`/api/workflows/${item.id}`); const source = open(loaded); let previous = null; if (loaded.runs?.[0]) { try { const run = await request(`/api/workflow-runs/${loaded.runs[0].id}`); previous = { id: run.id, inputs: run.inputs, definition: run.definition, inputArtifacts: run.inputArtifacts }; } catch {} } beginRun(false, source, previous); })}>
+            <button type="button" className="workflow-list-title" disabled={busy} onClick={() => perform(() => openFromList(item.id))}>
               <strong>{item.name}</strong>
               <small>{item.latestState ? `上次 ${new Date(item.updatedAt).toLocaleString()} · ${stateLabels[item.latestState]}` : '尚未运行'}{item.archivedAt ? ' · 已归档' : ''}</small>
             </button>
@@ -310,39 +364,55 @@ export default function WorkflowApp() {
           </article>
         ))}
         </div>
-        {!list.length && <p className="workflow-empty">还没有自己的工作流。点右上角「新建工作流」，用一句话搭建、套用模板或从空白开始。</p>}
+        {!list && (error
+          ? <button type="button" disabled={busy} onClick={loadList}>重新读取工作流</button>
+          : <p role="status">正在读取工作流…</p>)}
+        {list?.length === 0 && <EmptyState icon={Workflow} title="还没有自己的工作流">点「新建工作流」，可以从模板开始，也可以用一句话描述任务。</EmptyState>}
+        {!!list?.length && !showArchived && list.every((item) => item.archivedAt) && <EmptyState icon={Workflow} title="所有工作流都已归档">勾选「显示已归档」即可查看和恢复。</EmptyState>}
       </section>
-      {creating && <DialogFrame title="新建工作流" description="用一句话搭建、套用模板，或从空白开始。" closeLabel="关闭新建工作流" busy={busy} size="wide" className="workflow-new-dialog" onClose={() => { setCreating(false); setPromptPlan(null); }}>
+      {creating && <DialogFrame title="新建工作流" closeLabel="关闭新建工作流" busy={busy} size="wide" className="workflow-new-dialog" onClose={() => { setError(''); setCreating(false); setPromptPlan(null); setNoMatch(false); }}
+        footer={<section className="workflow-home-blank" aria-label="从空白开始">
+          <button type="button" disabled={busy} onClick={() => perform(async () => { const created = await post('/api/workflows', { name: '未命名工作流' }); setCreating(false); open(created); })}><Plus size={16} />从空白开始搭建</button>
+        </section>}>
+      {error && <p className="workflow-error" role="alert">{error}</p>}
       <section className="workflow-home-build" aria-label="一句话搭建">
-        <h3>用一句话说出你想做的事</h3>
-        <div className="workflow-home-prompt">
-          <input aria-label="一句话描述要搭的流程" placeholder="例如：把选中的图片逐张写一段描述，我确认后存进资料库" value={buildPrompt} onChange={(e) => { setBuildPrompt(e.target.value); setPromptPlan(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); setPromptPlan(planFromPrompt(buildPrompt, { textAdapter: adapters.find((a) => a.nodeType === 'model')?.id, imageAdapter: adapters.find((a) => a.nodeType === 'image.generate')?.id })); } }} />
-          <Button variant={promptPlan ? 'secondary' : 'primary'} disabled={busy || !buildPrompt.trim()} title={!buildPrompt.trim() ? '先用一句话描述要做的事' : undefined} onClick={() => setPromptPlan(planFromPrompt(buildPrompt, { textAdapter: adapters.find((a) => a.nodeType === 'model')?.id || 'grok-text', imageAdapter: adapters.find((a) => a.nodeType === 'image.generate')?.id || 'grok-build' }))}>帮我搭好</Button>
-        </div>
+        <h3>按任务找模板</h3>
+        <form className="workflow-home-prompt" onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && buildPrompt.trim()) findTemplate();
+        }}>
+          <input aria-label="一句话描述要搭的流程" placeholder="例如，批量给图片写描述" value={buildPrompt} onChange={(e) => { setBuildPrompt(e.target.value); setPromptPlan(null); setNoMatch(false); }} />
+          <Button type="submit" variant={promptPlan ? 'secondary' : 'primary'} disabled={busy || !buildPrompt.trim()} title={!buildPrompt.trim() ? '先用一句话描述要做的事' : undefined}>找模板</Button>
+        </form>
+        {noMatch && <p role="status">没有匹配的模板。可以从下方选择模板，或从空白开始。</p>}
         {promptPlan && <div className="workflow-home-plan" role="region" aria-label="搭建计划">
           <h3>计划：{promptPlan.name}</h3>
-          <p>根据「{promptPlan.summary}」会生成下面这个流程。确认后才会保存。</p>
-          <ol>{promptPlan.steps.map((step) => <li key={step.number}>第 {step.number} 步 · {step.name}</li>)}</ol>
+          {promptPlan.canAddReview && <label><input type="checkbox" checked={promptPlan.review} onChange={(event) => findTemplate(event.target.checked)} />每项存入资料库前由我确认</label>}
+          <ol>{promptPlan.steps.map((step) => <li key={step.number}>第 {step.number} 步 · {step.depth > 0 ? '每项：' : ''}{step.name}</li>)}</ol>
           <p>{promptPlan.valid ? `检查通过 · 最多调用 AI ${promptPlan.maxCalls} 次` : `还有问题：${promptPlan.errors[0]?.message || '请换个说法'}`}</p>
           <div className="workflow-actions">
             <button type="button" onClick={() => setPromptPlan(null)}>取消</button>
-            <Button variant="primary" disabled={busy || !promptPlan.valid} title={!promptPlan.valid ? '计划还有问题，换个说法再试' : undefined} onClick={() => perform(async () => { const created = await post('/api/workflows', { name: promptPlan.name, definition: promptPlan.definition }); setPromptPlan(null); setBuildPrompt(''); setCreating(false); open(created); await refresh(); })}>确认并生成</Button>
+            <Button variant="primary" disabled={busy || !promptPlan.valid} title={!promptPlan.valid ? '计划还有问题，换个说法再试' : undefined} onClick={() => perform(() => useTemplate(promptPlan.name, promptPlan.definition))}>确认并生成</Button>
           </div>
         </div>}
       </section>
       <section className="workflow-home-templates" aria-label="从模板开始">
-        <h3>从模板开始 <small>选一个，改两处就能用</small></h3>
+        <h3>从模板开始</h3>
         <div className="workflow-template-grid">{workflowTemplates({ textAdapter: adapters.find((a) => a.nodeType === 'model')?.id || 'grok-text', imageAdapter: adapters.find((a) => a.nodeType === 'image.generate')?.id || 'grok-build' }).map((tpl) => (
           <article key={tpl.id} className="workflow-template-card">
             <h3>{tpl.name}</h3>
             {/* blurb is the same chain as flow; show it once */}
             <p className="workflow-template-flow">{tpl.flow.join(' → ')}</p>
-            <button type="button" disabled={busy} onClick={() => perform(async () => { const created = await post('/api/workflows', { name: tpl.name, definition: tpl.definition }); setCreating(false); open(created); await refresh(); })}>使用模板</button>
+            <button type="button" disabled={busy} onClick={() => perform(() => useTemplate(tpl.name, tpl.definition))}>使用模板</button>
           </article>
-        ))}</div>
-      </section>
-      <section className="workflow-home-blank" aria-label="从空白开始">
-        <button type="button" disabled={busy} onClick={() => perform(async () => { const created = await post('/api/workflows', { name: '未命名工作流' }); setCreating(false); open(created); })}>从空白开始搭建</button>
+        ))}{adapters.some((entry) => entry.id === 'comfyui') && <article className="workflow-template-card">
+          <h3>Qwen 多图参考 · ComfyUI</h3>
+          <p className="workflow-template-flow">1–6 张参考图 → 按要求修改 → 挑选并保存</p>
+          <button type="button" disabled={busy} onClick={() => perform(async () => {
+            const loaded = await request('/api/workflows/adapters/comfyui/load', { method: 'POST', body: JSON.stringify({ path: qwenReferencePath }) });
+            await useTemplate(qwenReferenceName, qwenReferenceDefinition(loaded));
+          })}>使用模板</button>
+        </article>}</div>
       </section>
       </DialogFrame>}
     </section> : <>
@@ -356,10 +426,10 @@ export default function WorkflowApp() {
       {!!presetInputSteps.length && <details className="workflow-preset-materials"><summary><span>流程预设素材</span><small>{presetInputSteps.length} 项 · 点击调整</small></summary><div>{presetInputSteps.map(renderPreparation)}</div></details>}</div>
       {steps.some((step) => generationParameterConfig(step.node)) && <section className="workflow-runtime-parameters" aria-label="本次生图参数"><h3>本次生图参数</h3><p>可按本次图片的比例调整分辨率、尺寸来源和 seed。只作用于这次运行，不修改流程默认值。</p>{steps.filter((step) => generationParameterConfig(step.node)).map((step) => <section key={step.id} aria-label={stepLabel(step) + '的生图参数'}><strong>{stepLabel(step)}</strong><RuntimeGenerationParameters node={step.node} value={generationParameters[step.id]} referenceImages={workflowReferenceImages(definition, inputs)} onChange={(config) => setGenerationParameters((current) => ({ ...current, [step.id]: config }))} />{generationParameters[step.id] && <><small>已调整，仅用于本次运行</small><button type="button" onClick={() => setGenerationParameters((current) => { const next = { ...current }; delete next[step.id]; return next; })}>恢复流程默认参数</button></>}</section>)}</section>}
 {!!changedFixed.length && <label className="workflow-save-defaults"><input type="checkbox" checked={saveRunDefaults} onChange={(event) => setSaveRunDefaults(event.target.checked)} /><span>将 {changedFixed.length} 项素材修改保存为流程默认值<small>勾选后，以后运行也会使用这些素材。</small></span></label>}
-{!!blockers.length && <div className="workflow-start-blockers" role="status"><strong>暂时不能开始：</strong><ul>{blockers.map((blocker) => <li key={blocker.key}><span className="workflow-issue-step">{blocker.label}</span><span>{blocker.message}</span><button onClick={blocker.run}>{blocker.action}</button></li>)}</ul></div>}<div className="workflow-actions workflow-input-actions"><div className="workflow-start-status" role="status"><strong>{blockers.length ? `还有 ${blockers.length} 项需要处理` : '素材已就绪'}</strong></div><label className="workflow-run-count">运行次数<input aria-label="运行次数" title="下次点「开始运行」时，整个流程按这个次数各开一次" type="number" min="1" max="20" step="1" value={runCount} disabled={busy} onChange={(event) => setRunCount(event.target.value)} /></label><button disabled={busy} onClick={() => { leavePreparation(); setMode('edit'); }}>返回编辑</button><Button variant="primary" type="submit" disabled={busy || !!blockers.length} title={blockers.length ? '先处理上方「暂时不能开始」里的问题' : undefined} onClick={() => perform(() => launch(sample, inputs, sourceNow()))}>{changedFixed.length && saveRunDefaults ? '保存修改并' : ''}开始{sample ? '试 1 项' : '运行'}{runCount > 1 ? ` ${runCount} 次` : ''}</Button></div></section><aside className="workflow-plan" aria-label="执行前状态"><WorkflowPlan definition={definition} activeNodeId={activeInputId} onLocate={locateInput} compact /></aside></section></div>}
+{!!blockers.length && <div className="workflow-start-blockers" role="status"><strong>暂时不能开始：</strong><ul>{blockers.map((blocker) => <li key={blocker.key}><span className="workflow-issue-step">{blocker.label}</span><span>{blocker.message}</span><button onClick={blocker.run}>{blocker.action}</button></li>)}</ul></div>}<div className="workflow-actions workflow-input-actions"><div className="workflow-start-status" role="status"><strong>{blockers.length ? `还有 ${blockers.length} 项需要处理` : '素材已就绪'}</strong></div>{definition.nodes.some((node) => node.type === 'foreach') && <label><input type="checkbox" checked={sample} onChange={(event) => setSample(event.target.checked)} />先试 1 项</label>}<label className="workflow-run-count">运行次数<input aria-label="运行次数" title="下次点「开始运行」时，整个流程按这个次数各开一次" type="number" min="1" max="20" step="1" value={runCount} disabled={busy} onChange={(event) => setRunCount(event.target.value)} /></label><button disabled={busy} onClick={() => { leavePreparation(); setMode('edit'); }}>返回编辑</button><Button variant="primary" type="submit" disabled={busy || !!blockers.length} title={blockers.length ? '先处理上方「暂时不能开始」里的问题' : undefined} onClick={() => perform(() => launch(sample, inputs, sourceNow()))}>{changedFixed.length && saveRunDefaults ? '保存修改并' : ''}开始{sample ? '试 1 项' : '运行'}{runCount > 1 ? ` ${runCount} 次` : ''}</Button></div></section><aside className="workflow-plan" aria-label="执行前状态"><WorkflowPlan definition={definition} activeNodeId={activeInputId} onLocate={locateInput} compact /></aside></section></div>}
       {/* Stay mounted while hidden so a run does not drop the canvas selection or undo stack. */}
       <div hidden={inputForm || mode !== 'edit'}><WorkflowEditor key={workflow.id} active={!inputForm && mode === 'edit'} definition={definition} adapters={adapters} issues={issues} locate={locate} onPreview={history.length ? (nodeId, scope) => { setFocusNodeId(scope || nodeId); setRunId(history[0].id); setInputForm(false); setMode('run'); setNotice('这里显示最近一次运行的结果；还没运行过的修改不会出现在这里。'); } : undefined} onChange={(next) => { setDefinition(next); setDirty(true); setErrors([]); }} /></div>
-      {!inputForm && mode === 'run' && runId && <div className="workflow-run-workspace"><WorkflowRun key={runId} runId={runId} title={name} runCount={runCount} onRunCountChange={setRunCount} archived={!!workflow.archivedAt} focusNodeId={focusNodeId} onStateChange={updateRunState} onRun={rememberRun} definition={definition} onEditVersion={(loaded) => { open(loaded); refresh(); }} onDerived={(id) => { setSnapshot(null); setRunId(id); setInputForm(false); setMode('run'); }} /></div>}
+      {!inputForm && mode === 'run' && runId && <div className="workflow-run-workspace"><WorkflowRun key={`${runId}-${reviewLink?.id || ''}`} reviewLink={reviewLink} runId={runId} title={name} runCount={runCount} onRunCountChange={setRunCount} archived={!!workflow.archivedAt} focusNodeId={focusNodeId} onStateChange={updateRunState} onRun={rememberRun} definition={definition} onEditVersion={(loaded) => { open(loaded); refresh(); }} onDerived={(id) => { setSnapshot(null); setRunId(id); setInputForm(false); setMode('run'); }} /></div>}
     </>}
 
   </main>;

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { request } from './api.js';
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { DialogFrame } from "./ui/ConfirmDialog.jsx";
 import { Button } from "./ui/Button.jsx";
@@ -36,20 +37,35 @@ export function CreateSpaceDialog({ busy, onClose, onCreate }) {
   </DialogFrame>;
 }
 
-export function MoveToSpaceDialog({ spaces, currentSpaceId, count, busy, onClose, onMove }) {
+export function MoveToSpaceDialog({ spaces, currentSpaceId, ids, busy, onClose, onMove }) {
   const targets = spaces.filter((space) => space.id !== currentSpaceId);
   const [targetId, setTargetId] = useState(targets[0]?.id || null);
   const [error, setError] = useState("");
+  const [extra, setExtra] = useState([]);
+  const [preview, setPreview] = useState(null);
+  const [retry, setRetry] = useState(0);
+  const chosen = [...ids, ...extra.map(item => item.id)];
+  const key = JSON.stringify({ ids: chosen, targetSpaceId: targetId });
+  useEffect(() => {
+    if (!targetId) return;
+    const controller = new AbortController();
+    setPreview(null); setError('');
+    request(`/api/elements/move-preview?spaceId=${currentSpaceId}`, { method: 'POST', body: key, signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setPreview({ ...value, key }); })
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => controller.abort();
+  }, [currentSpaceId, key, retry]);
+  const ready = preview?.key === key;
   async function confirm() {
-    if (busy || !targetId) return;
+    if (busy || !targetId || !ready) return;
     setError("");
-    try { await onMove(targetId); }
-    catch (failure) { setError(failure.message); }
+    try { await onMove(targetId, chosen, preview.token); }
+    catch (failure) { setPreview(null); setError(failure.message); }
   }
-  return <DialogFrame label="移动到空间" title={`移动 ${count} 项到…`} description={targets.length ? "与留在原空间的内容之间的关联会移除。" : undefined} busy={busy} onClose={onClose} closeLabel="关闭"
+  return <DialogFrame label="移动到空间" title={`移动 ${chosen.length} 项到…`} busy={busy} onClose={onClose} closeLabel="关闭"
     footer={<>
       <button type="button" disabled={busy} onClick={onClose}>取消</button>
-      <Button variant="primary" disabled={busy || !targetId} onClick={confirm}>{busy ? "正在移动…" : "移动"}</Button>
+      <Button variant="primary" disabled={busy || !ready} onClick={confirm}>{busy ? "正在移动…" : "移动"}</Button>
     </>}>
     {!targets.length ? <p className="wiki-muted">还没有其他空间。请先新建一个空间。</p> : <ul className="space-move-list">
       {targets.map((space) => <li key={space.id}>
@@ -60,7 +76,14 @@ export function MoveToSpaceDialog({ spaces, currentSpaceId, count, busy, onClose
         </button>
       </li>)}
     </ul>}
-    {error && <p className="wiki-error" role="alert">{error}</p>}
+    {!!extra.length && <fieldset><legend>一起移动</legend>{extra.map(item => <label key={item.id}><input type="checkbox" checked disabled={busy} onChange={() => setExtra(extra.filter(x => x.id !== item.id))} />{item.label}</label>)}</fieldset>}
+    {ready && preview.affected.length > 0 && <details className="space-move-impact"><summary>将断开 {preview.affected.length} 条关联</summary>
+      {preview.affected.map(edge => <label key={edge.id}><input type="checkbox" checked={false} disabled={busy || !!edge.deletedAt || chosen.length >= 500}
+        onChange={() => setExtra([...extra, { id: edge.includeId, label: edge.label }])} />{edge.insideLabel} 与 {edge.label} · {edge.name || '关联'}{edge.deletedAt ? '（回收站）' : edge.includeId !== edge.outside ? '（一起移动整个图集）' : '（一起移动）'}</label>)}
+    </details>}
+    {ready && !preview.affected.length && <p className="wiki-muted" role="status">没有跨空间的关联需要断开。</p>}
+    {!ready && !error && targetId && <p role="status">正在检查关联…</p>}
+    {error && <p className="wiki-error" role="alert">{error} <button type="button" onClick={() => setRetry(n => n + 1)}>重新预览</button></p>}
   </DialogFrame>;
 }
 
@@ -107,10 +130,13 @@ export default function SpaceSwitcher({ spaces, current, readOnly = false, busy 
     items[nextIndex].focus();
   }
   const name = current?.name || "空间";
+  const brand = <>
+    <img className="workspace-brand-mark" src="./brand/jiva-small.svg" width="28" height="28" alt="" />
+    <span className="space-switcher-label"><span className="workspace-wordmark" aria-hidden="true">Jiva</span><strong className="space-switcher-name">{name}</strong></span>
+  </>;
   if (readOnly) {
     return <div className="workspace-brand space-switcher is-readonly" title={name}>
-      <img className="workspace-brand-mark" src="./brand/jiva-small.svg" width="28" height="28" alt="" />
-      <strong className="space-switcher-name">{name}</strong>
+      {brand}
     </div>;
   }
   return <div className={`space-switcher ${open ? "is-open" : ""} ${switching ? "is-switching" : ""}`} ref={root}>
@@ -122,8 +148,7 @@ export default function SpaceSwitcher({ spaces, current, readOnly = false, busy 
         openAtEnd.current = event.key === "ArrowUp";
         setOpen(true);
       }}>
-      <img className="workspace-brand-mark" src="./brand/jiva-small.svg" width="28" height="28" alt="" />
-      <strong className="space-switcher-name">{name}</strong>
+      {brand}
       <ChevronDown size={15} className="space-switcher-chevron" aria-hidden="true" />
     </button>
     {open && <div ref={menu} id={menuId} className="space-switcher-menu" role="menu" aria-label="切换空间" onKeyDown={menuKeyDown}>

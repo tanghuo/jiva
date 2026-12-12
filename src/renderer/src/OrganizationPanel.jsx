@@ -76,7 +76,10 @@ export default function OrganizationPanel({ elementId, mode = elementId ? "conte
         return;
       }
       const result = await request(`/api/organization/${route}`, { method, body: JSON.stringify(body) });
-      if (route === "config") { setConfig(result.config); setSavedConfig(result.config); }
+      if (route === "config") {
+        setConfig(result.config); setSavedConfig(result.config);
+        window.dispatchEvent(new Event("jiva-workbench-settings-changed"));
+      }
       await load();
       if (route === "correct" || route.startsWith("results/")) changed.current?.();
       if (route === "enqueue") { setMessage("整理请求已提交，进度会自动更新。"); return result; }
@@ -109,7 +112,8 @@ export default function OrganizationPanel({ elementId, mode = elementId ? "conte
       {settings && config && <div className="wiki-form-fields">
         {(focus === "all" || focus === "connection") && <>
         {focus === "connection" && <header className="settings-section-header"><h3>Agent 连接</h3></header>}
-                <WorkbenchConnectionSettings value={config.chat} locked={locked} onChange={(chat) => setConfig((current) => ({ ...current, chat }))} />
+                <WorkbenchConnectionSettings value={config.chat} codexModel={config.executor.codexCli.model} onCodexModel={value => executorField("model", value)}
+                  locked={locked} onChange={(chat) => setConfig((current) => ({ ...current, chat }))} />
         <a className="button" href="#workbench" onClick={() => window.dispatchEvent(new Event("jiva-close-settings"))}>打开工作台检测连接</a>
         <div className="wiki-actions"><button disabled={locked} onClick={() => mutate("probe")}>检测并启动整理程序</button></div>
         <fieldset className="settings-group"><legend>连接参数</legend>

@@ -74,8 +74,8 @@ test("AgentShell can reopen the folded resource column as a phone sheet", () => 
 test("tabs are tabs and segmented controls are pressed toggles, not button styles", () => {
   const tabs = renderToStaticMarkup(h(ui.Tabs, { label: "页面", value: "b", items: [{ value: "a", label: "运行" }, { value: "b", label: "记录", count: 3 }] }));
   assert.match(tabs, /class="ui-tabs" role="tablist" aria-label="页面"/);
-  assert.match(tabs, /role="tab" aria-selected="false">运行/);
-  assert.match(tabs, /role="tab" aria-selected="true">记录<span class="ui-tab-count">3<\/span>/);
+  assert.match(tabs, /role="tab" aria-selected="false" tabindex="-1">运行/);
+  assert.match(tabs, /role="tab" aria-selected="true" tabindex="0">记录<span class="ui-tab-count">3<\/span>/);
   const seg = renderToStaticMarkup(h(ui.Segmented, { label: "视图", value: "grid", onChange() {}, items: [{ value: "grid", label: "网格" }, { value: "masonry", label: "瀑布流" }] }));
   assert.match(seg, /class="ui-segmented" role="group" aria-label="视图"/);
   assert.match(seg, /aria-pressed="true"><span>网格/);

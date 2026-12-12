@@ -8,7 +8,7 @@ import { createServer, chromium, fetch } from '../helpers/authenticatedServer.js
 import { resolveBrowserPath } from '../resolveBrowserPath.js';
 
 const executablePath = resolveBrowserPath();
-test('sidebar search opens the matching turn from a same-title chat and restores the list when cleared', { timeout: 30000, skip: !executablePath }, async t => {
+test('workbench search palette filters actions, searches titles and opens the matching turn from a same-title chat', { timeout: 30000, skip: !executablePath }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-session-search-'));
   let app, browser;
   t.after(async () => { await browser?.close(); await app?.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
@@ -39,18 +39,52 @@ test('sidebar search opens the matching turn from a same-title chat and restores
   assert.equal(duplicate.ok, true);
   await page.goto(app.url + '#workbench');
   await page.reload();
+  const trigger = page.getByRole('button', { name: '搜索工作台会话', exact: true });
+  const palette = page.getByRole('dialog', { name: '搜索工作台会话' });
+  const input = palette.getByRole('searchbox');
+  await trigger.click();
+  assert.ok(await input.evaluate(el => el === document.activeElement));
+  assert.equal(await palette.getByRole('region', { name: '最近会话' }).getByRole('button').count(), 2);
+  await palette.getByRole('tab', { name: '操作' }).click();
+  assert.equal(await palette.getByRole('region', { name: '最近会话' }).count(), 0);
+  await palette.getByRole('button', { name: '新建会话', exact: true }).click();
+  await palette.waitFor({ state: 'hidden' });
+  assert.equal(await page.getByRole('heading', { name: '今天想完成什么？' }).isVisible(), true);
+  await page.keyboard.press('Control+Shift+f');
+  await palette.waitFor();
+  await palette.getByRole('tab', { name: '会话', exact: true }).click();
+  assert.equal(await palette.getByRole('region', { name: '快捷操作' }).count(), 0);
+  const results = palette.getByRole('region', { name: '会话搜索结果' }).getByRole('button');
+  await input.fill('相同标题');
+  await results.nth(1).waitFor();
+  assert.equal(await results.count(), 2);
+  await input.press('ArrowDown');
+  assert.ok(await results.first().evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Enter');
+  await palette.waitFor({ state: 'hidden' });
+  const { id: duplicateId } = await duplicate.json();
+  assert.ok(page.url().endsWith(`#workbench?session=${duplicateId}`));
+  await trigger.click();
+  await input.fill('回顾');
+  await page.keyboard.press('Escape');
+  await palette.waitFor({ state: 'hidden' });
+  assert.ok(await trigger.evaluate(el => el === document.activeElement));
   await page.setViewportSize({ width: 390, height: 844 });
   const toggle = page.getByRole('button', { name: '切换会话列表' });
   await toggle.click();
-  const input = page.getByRole('searchbox', { name: '搜索聊天内容' });
+  await trigger.click();
+  const box = await palette.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844);
   await input.fill('从未出现的内容');
   await page.getByText('没有找到匹配的会话').waitFor();
+  await palette.getByRole('button', { name: '清空' }).click();
+  assert.ok(await input.evaluate(el => el === document.activeElement));
+  await palette.getByRole('region', { name: '最近会话' }).waitFor();
   await input.fill('搜索词');
-  const result = page.getByRole('group', { name: '会话搜索结果' }).getByRole('button');
-  await result.waitFor();
-  assert.match(await result.innerText(), /相同标题[\s\S]*助手/);
-  assert.equal(await result.locator('mark').innerText(), '搜索词');
-  await result.click();
+  await results.waitFor();
+  assert.match(await results.innerText(), /相同标题[\s\S]*助手/);
+  assert.equal(await results.locator('mark').innerText(), '搜索词');
+  await results.click();
   await page.locator('.workbench-markdown').filter({ hasText: '后续内容' }).waitFor();
   assert.equal(page.url(), targetUrl);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
@@ -61,9 +95,12 @@ test('sidebar search opens the matching turn from a same-title chat and restores
       && view.scrollHeight > view.clientHeight * 2;
   });
   await toggle.click();
+  await trigger.click();
+  assert.equal(await input.inputValue(), '');
   await input.press('Escape');
+  await palette.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.workbench-recent').count(), 2);
-  assert.equal(await result.count(), 0);
+  assert.equal(await results.count(), 0);
 });
 
 test('workbench renders markdown in a centered neutral surface and keeps mobile navigation usable', { timeout: 30000, skip: !executablePath }, async t => {

@@ -51,6 +51,47 @@ test("video markers preserve whole-video tags and support canonical tag search, 
   assert.equal(wiki.relations(video.id).pagination.total, 0, "marker links remain scoped to the marker");
 });
 
+test("moving a video previews marker links, preserves co-moved links and isolates both spaces", t => {
+  const { db, wiki, video, note } = fixture(t);
+  const target = wiki.spaces.create({ name: "片库" });
+  const together = wiki.createText({ body: "一起移动", tags: [] });
+  const move = { ids: [video.id, together.id], targetSpaceId: target.id };
+  const before = wiki.spaces.previewMove(video.spaceId, move);
+  const marker = wiki.markers.create(video.id, input({ targetIds: [note.id, together.id] }));
+  const preview = wiki.spaces.previewMove(video.spaceId, move);
+  assert.deepEqual(preview.affected.map(edge => edge.includeId), [note.id]);
+  assert.throws(() => wiki.spaces.moveElements(video.spaceId, { ...move, previewToken: before.token }), { statusCode: 409 });
+  const moved = wiki.spaces.moveElements(video.spaceId, { ...move, previewToken: preview.token });
+  assert.equal(moved.relationsDropped, 1);
+  const current = wiki.markers.get(marker.id);
+  assert.deepEqual(current.links.map(link => link.id), [together.id]);
+  assert.deepEqual(current.tags, ["片段"]);
+  wiki.vocabulary.setAlias({ kind: "tag", spaceId: target.id, alias: { name: "片段" }, canonical: { name: "镜头" } });
+  assert.equal(wiki.markers.list(video.id, { tags: ["片段"] }).pagination.total, 1);
+  assert.deepEqual(wiki.markers.get(marker.id).tags, ["镜头"]);
+  assert.equal(wiki.get(note.id).videoReferenceCount, undefined);
+  assert.equal(wiki.markers.references(note.id).pagination.total, 0);
+  assert.throws(() => wiki.markers.update(marker.id, update(marker)), { statusCode: 409 });
+  assert.throws(() => wiki.markers.update(marker.id, update(current, { targetIds: [note.id] })), /跨空间/);
+  assert.throws(() => wiki.markers.create(video.id, input({ targetIds: [note.id], requestKey: "another-marker" })), /跨空间/);
+  const back = { ids: [together.id], targetSpaceId: video.spaceId };
+  assert.deepEqual(wiki.spaces.previewMove(target.id, back).affected.map(edge => edge.includeId), [video.id]);
+  wiki.spaces.moveElements(target.id, back);
+  assert.deepEqual(wiki.markers.get(marker.id).links, []);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM video_marker_links").get().n, 0);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("legacy links between spaces stay hidden in both directions", t => {
+  const { db, wiki, video, note } = fixture(t);
+  const marker = wiki.markers.create(video.id, input({ targetIds: [note.id] }));
+  const other = wiki.spaces.create({ name: "其他" });
+  db.prepare("UPDATE elements SET space_id=? WHERE id=?").run(other.id, note.id);
+  assert.deepEqual(wiki.markers.get(marker.id).links, []);
+  assert.equal(wiki.get(note.id).videoReferenceCount, undefined);
+  assert.equal(wiki.markers.references(note.id).pagination.total, 0);
+});
+
 test("marker retries, conflicting edits, pagination and failed bindings are atomic", (t) => {
   const { db, wiki, video, note } = fixture(t);
   const payload = input({ targetIds: [note.id] }), marker = wiki.markers.create(video.id, payload);

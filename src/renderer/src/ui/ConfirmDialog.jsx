@@ -5,11 +5,11 @@ import Dialog from "../Dialog.jsx";
 // `onSubmit` wraps header/body/footer in one <form> so Enter and the footer's submit button share it.
 // `bare` renders children without the padded .ui-dialog-body, for dialogs that bring their own body layout
 // (pickers, previews); the header and footer are still the shared ones.
-export function DialogFrame({ title, description, onClose, closeLabel, busy, footer, status, children, className = "", tone, icon, label, size, onSubmit, bare = false, onKeyDown, headerClassName = "", footerClassName = "" }) {
+export function DialogFrame({ title, description, headerContent, onClose, closeLabel, busy, footer, status, children, className = "", tone, icon, label, size, onSubmit, bare = false, onKeyDown, headerClassName = "", footerClassName = "" }) {
   const content = <>
     <header className={`ui-dialog-header ${headerClassName}`.trim()}>
       {icon && <span className={`ui-dialog-tone ${tone === "danger" ? "is-bad" : ""}`} aria-hidden="true">{icon}</span>}
-      <div><h2>{title}</h2>{description && <p>{description}</p>}</div>
+      {headerContent ?? <div><h2>{title}</h2>{description && <p>{description}</p>}</div>}
       {closeLabel && <button type="button" className="icon-only" aria-label={closeLabel} disabled={busy} onClick={onClose}><X size={18} /></button>}
     </header>
     {children !== undefined && (bare ? children : <div className="ui-dialog-body">{children}</div>)}

@@ -25,6 +25,7 @@ export const shortcutGroups = [
     [["Esc"], "在搜索框中清空关键词"],
   ] },
   { title: "Agent 工作台", items: [
+    [[modKey, "Shift", "F"], "搜索工作台会话"],
     [["Enter"], "发送消息"],
     [["Shift", "Enter"], "换行"],
   ] },

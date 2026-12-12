@@ -44,20 +44,21 @@ export default function LanSharingSettings({ onBusyChange, onDirtyChange, regist
     try {
       apply(await request("/api/lan-sharing", { method: "PUT", body: JSON.stringify({ port: Number(port), autoStart, allowWrite, requireToken }) }));
       setMessage("配置已保存");
-    } catch (failure) { setError(failure.message); }
+      return true;
+    } catch (failure) { setError(failure.message); return false; }
     finally { setBusy(false); }
   }
   async function regenerate() {
     if (busy) return;
     setBusy(true); setError(""); setMessage("");
-    try { apply(await request("/api/lan-sharing/token", { method: "POST", body: "{}" })); setMessage("已更换配对码，已配对的设备需要重新配对"); }
+    try { setStatus(await request("/api/lan-sharing/token", { method: "POST", body: "{}" })); setMessage("已更换配对码，已配对的设备需要重新配对"); }
     catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
   async function beginPairing() {
     if (busy) return;
     setBusy(true); setError(''); setMessage('');
-    try { apply(await request('/api/lan-sharing/pairing', { method: 'POST', body: '{}' })); setNow(Date.now()); }
+    try { setStatus(await request('/api/lan-sharing/pairing', { method: 'POST', body: '{}' })); setNow(Date.now()); }
     catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
@@ -78,8 +79,9 @@ export default function LanSharingSettings({ onBusyChange, onDirtyChange, regist
             <input aria-label={`访问地址 ${url}`} value={url} readOnly onFocus={(event) => event.target.select()} />
             <button onClick={() => copy(url)}><Copy size={15} />复制地址</button>
           </div>)}
-          {(status.pairUrls || status.urls)[0] && <div className="lan-sharing-qr-block">
-            <p><strong>用手机扫这个码即可打开</strong></p>
+          {!status.enabled && <p className="wiki-muted">开启共享后，同一网络的设备就可以访问这个地址。</p>}
+          {status.enabled && (status.pairUrls || status.urls)[0] && <div className="lan-sharing-qr-block">
+            <p><strong>用同一网络的手机扫码打开</strong></p>
             <QrCode value={(status.pairUrls || status.urls)[0]} label="局域网配对二维码" />
           </div>}
           {status.requireToken && <div className="wiki-muted">{status.pairingExpiresAt > now && <p>6 位配对码：<code>{status.pairingCode}</code>（{Math.ceil((status.pairingExpiresAt - now) / 60000)} 分钟内有效，仅可使用一次）</p>}<button disabled={busy} onClick={beginPairing}>生成 10 分钟配对码</button><button disabled={busy} onClick={regenerate}>更换配对码</button></div>}

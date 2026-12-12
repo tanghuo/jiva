@@ -21,11 +21,11 @@ export function createWikiTemplate({ repo, wiki, tasks, tools, workspace, create
       for (const id of [...new Set(sourceIds)]) {
         const value = wiki.get(id);
         if (!['text', 'image'].includes(value.kind)) throw agentError('INVALID_SOURCE', '请选择文字或图片资料');
-        wikiSources.push({ id, label: value.kind === 'image' ? value.image.originalName : value.body.slice(0, 80) });
+        wikiSources.push({ id, kind: value.kind, spaceId: value.spaceId, label: value.kind === 'image' ? value.image.originalName : value.body.slice(0, 80) });
         parts.push(JSON.stringify({ reference: `wiki:${id}`, kind: value.kind, body: value.body.slice(0, 12000) }));
         if (value.kind === 'image') {
           if (images.length >= 8) throw agentError('IMAGE_LIMIT', '最多携带 8 张参考图');
-          images.push(await tasks.prepareUpload((await wiki.image(id)).bytes));
+          images.push(await tasks.prepareUpload((await wiki.image(id)).bytes, id));
         }
       }
       const root = await workspace();

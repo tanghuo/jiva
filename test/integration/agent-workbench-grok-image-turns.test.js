@@ -11,8 +11,11 @@ import { createServer, fetch } from '../helpers/authenticatedServer.js';
 test('Grok image turns follow saved references across edits, retries and restart', { timeout: 30000 }, async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'jiva-grok-image-turns-'));
   const calls = [], images = [];
+  const releaseFirst = Promise.withResolvers();
+  let batchCalls = 0, holdRedraws = false;
   let app;
   t.after(async () => {
+    releaseFirst.resolve();
     await app?.close();
     await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
   });
@@ -22,6 +25,8 @@ test('Grok image turns follow saved references across edits, retries and restart
     workbenchImageExecutor: { async generate(input, { onDispatch, signal, workspace }) {
       calls.push(await Promise.all(input.referencePaths.map(file => readFile(file))));
       onDispatch({ sessionId: randomUUID() });
+      if (input.prompt === '生成白猫' && holdRedraws && ++batchCalls !== 1) await delay(30000, null, { signal });
+      if (input.prompt === '生成白猫' && holdRedraws) await releaseFirst.promise;
       if (input.prompt === '等待取消') await delay(30000, null, { signal });
       if (input.prompt === '已暂存的结果') {
         await writeFile(path.join(workspace, 'result.bin'), images[0]);
@@ -83,4 +88,20 @@ test('Grok image turns follow saved references across edits, retries and restart
   assert.equal(recovered.turns.at(-1).state, 'completed');
   assert.deepEqual(recovered.draft.attachments, [retrieved.id]);
   assert.equal(calls.length, callCount);
+  holdRedraws = true;
+  const { turns } = await api(route + '/image-redraws', { sourceTurnId: first.turnId, count: 4, requestKey: randomUUID() });
+  const batchTasks = detail => detail.tasks.filter(task => turns.some(turn => task.turnId === turn.id));
+  await waitFor(detail => batchTasks(detail).filter(task => task.state === 'running').length === 2);
+  assert.equal(batchCalls, 2);
+  releaseFirst.resolve();
+  const partial = await waitFor(detail => batchTasks(detail).some(task => task.state === 'succeeded') && batchTasks(detail).filter(task => task.state === 'running').length === 2);
+  assert.equal(partial.session.state, 'running');
+  const finishedId = batchTasks(partial).find(task => task.state === 'succeeded').turnId;
+  const stopped = await api('/turns/' + finishedId + '/cancel', {});
+  assert.equal(stopped.state, 'completed');
+  const final = await api(route);
+  assert.equal(final.session.state, 'needs_attention');
+  assert.deepEqual(batchTasks(final).map(task => task.state).sort(), ['cancelled', 'succeeded', 'unknown', 'unknown']);
+  assert.ok(final.artifacts.some(artifact => artifact.turnId === stopped.id));
+  assert.equal(batchCalls, 3);
 });

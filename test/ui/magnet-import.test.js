@@ -132,6 +132,7 @@ test('torrent files paste from Wiki, choose, drop and native clipboard visibly f
   const page = await browser.newPage(); await stubWorkbenchModels(page);
   const body = 'd4:infod6:lengthi1e4:name1:xee', magnet = torrentMagnet(Buffer.from(body));
   await page.goto(app.url + '#wiki');
+  await page.getByRole('button', { name: '添加内容', exact: true }).waitFor();
   await page.evaluate(value => { const transfer = new DataTransfer(); transfer.items.add(new File([value], 'example.torrent')); document.body.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer })); }, body);
   await page.waitForURL('**/#imports');
   await page.getByRole('status').filter({ hasText: '已识别磁力' }).waitFor();
@@ -175,11 +176,18 @@ test('magnet task survives navigation, previews and confirms into its fixed spac
   await page.getByRole('heading', { name: '任务 #1 · 待确认', exact: true }).waitFor({ timeout: 15000 });
   await page.getByLabel('标题', { exact: true }).fill('Confirmed title');
   await page.reload();
-  await page.getByRole('button', { name: /任务 #1 · 待确认/ }).click();
+  await page.goto(app.url + '#wiki');
+  await page.getByRole('button', { name: /^通知(?:，|$)/ }).click();
+  const notice = page.getByRole('dialog', { name: '通知', exact: true });
+  await notice.getByRole('button', { name: /确认图集导入/ }).click();
+  await page.waitForURL('**/#imports?task=1');
   await page.getByLabel('标题', { exact: true }).fill('Confirmed title');
   await page.screenshot({ path: path.resolve('.local/magnet-import-ui.png'), fullPage: true });
   await page.getByRole('button', { name: '确认导入所选图集', exact: true }).click();
   await page.getByRole('heading', { name: '任务 #1 · 已完成', exact: true }).waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: /^通知(?:，|$)/ }).click();
+  await notice.getByText('没有未读通知').waitFor();
+  await notice.getByRole('button', { name: '关闭通知' }).click();
   await page.getByRole('button', { name: /打开图集 #/ }).click();
   await page.getByRole('button', { name: '图集信息', exact: true }).click();
   await page.getByRole('link', { name: '导入来源 · 任务 #1', exact: true }).waitFor();

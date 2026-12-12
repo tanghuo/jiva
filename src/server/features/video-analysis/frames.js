@@ -164,10 +164,17 @@ export async function extractVideoFrames({ inputPath, outputDir, ffmpeg = "ffmpe
     "scale=w='max(1,trunc(iw*sar*min(1,768/max(iw*sar,ih))))':h='max(1,trunc(ih*min(1,768/max(iw*sar,ih))))'", "setsar=1"];
   try {
     try {
-      const result = await run(ffmpeg, ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-protocol_whitelist", "file,pipe", "-copyts",
+      const decode = syncOptions => run(ffmpeg, ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-protocol_whitelist", "file,pipe", "-copyts",
         ...(startMs > timeOriginMs ? ["-ss", String((startMs - timeOriginMs) / 1000)] : []), "-i", inputPath, "-map", "0:V:0", "-an", "-sn", "-dn",
-        "-vf", filters.join(","), "-fps_mode", "passthrough", "-frames:v", String(maxFrames + 1), "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"],
+        "-vf", filters.join(","), ...syncOptions, "-frames:v", String(maxFrames + 1), "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"],
       { signal, timeoutMs: remaining(), onStdout: saveFrames, onStderr: readMetadata });
+      let result = await decode(["-fps_mode", "passthrough"]);
+      // Older FFmpeg builds reject fps_mode before opening the input. Keep the
+      // original time budget and never replay a partial or failed decode.
+      if (result.code !== 0 && !frames.length && !pending.length && !frameInfo.length &&
+          /^Unrecognized option 'fps_mode'\./m.test(result.stderr)) {
+        result = await decode(["-vsync", "0"]);
+      }
       if (result.code !== 0) throw failure("视频解码失败，请检查视频文件与 FFmpeg 编解码支持");
       if (pending.length && !limitReason) throw failure("视频最后一帧不完整");
     } catch (error) {

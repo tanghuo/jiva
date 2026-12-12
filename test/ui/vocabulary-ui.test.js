@@ -56,7 +56,7 @@ test("settings preview and apply tag aliases, refresh existing cards, search ali
   await page.getByLabel("搜索标签", { exact: true }).fill("cyber");
   assert.equal(await page.getByRole("checkbox", { name: "赛博朋克", exact: true }).isChecked(), true);
   await page.keyboard.press("Escape");
-  await page.waitForFunction(() => document.querySelector(".wiki-toolbar")?.textContent.includes("2 条内容"));
+  await page.getByRole('status').filter({ hasText: /^2 条内容$/ }).waitFor();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "名称与别名 统一标签、关联叫法" }).click();
   await page.setViewportSize({ width: 390, height: 844 });

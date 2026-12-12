@@ -208,7 +208,11 @@ test('planFromPrompt matches Chinese one-liners to templates and marks resultSte
   assert.equal(plan.valid, true);
   assert.ok(plan.maxCalls >= 1);
   assert.ok(plan.definition.resultSteps?.length >= 1);
-  assert.ok(plan.steps.some((s) => /描述|存进|图片/.test(s.name)));
+  assert.ok(plan.steps.some((s) => s.depth === 1 && s.type === 'review'));
+  const { body } = plan.definition.nodes.find((n) => n.type === 'foreach').config;
+  assert.equal(body.nodes.find((n) => n.type === 'library.save').inputs.value.nodeId, 'check');
+  assert.equal(body.outputs.caption.nodeId, 'check');
+  assert.equal(planFromPrompt('生成一个日历'), null);
 });
 
 test('workflow templates expose five starters with resultSteps', () => {

@@ -81,7 +81,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
   }
   const selectElement = `SELECT e.*, ${hasDimensions ? "i.width AS image_width,i.height AS image_height," : ""} ${hasVideos ? "coalesce(i.mime_type,v.mime_type) AS mime_type, coalesce(i.byte_size,v.byte_size) AS byte_size, coalesce(i.original_name,v.original_name) AS original_name" : "i.mime_type, i.byte_size, i.original_name"}, rec.data AS record_data,
     ${hasCapabilities ? '(SELECT data FROM element_capabilities WHERE element_id=e.id AND kind=1) AS learning_data, (SELECT revision FROM element_capabilities WHERE element_id=e.id AND kind=1) AS learning_revision,' : ''}
-    ${hasMarkers ? `(SELECT count(*) FROM video_marker_links ml JOIN video_markers m ON m.id=ml.marker_id JOIN elements owner ON owner.id=m.video_id WHERE ml.target_id=e.id AND owner.deleted_at IS NULL${publicOnly ? " AND owner.local_only=0" : ""}) AS video_reference_count,` : ""}
+    ${hasMarkers ? `(SELECT count(*) FROM video_marker_links ml JOIN video_markers m ON m.id=ml.marker_id JOIN elements owner ON owner.id=m.video_id WHERE ml.target_id=e.id AND owner.deleted_at IS NULL${hasSpaces ? " AND owner.space_id=e.space_id" : ""}${publicOnly ? " AND owner.local_only=0" : ""}) AS video_reference_count,` : ""}
     ${hasReferences ? 'am.display_type AS album_display_type,' : ''}
     ${hasAlbums ? `am.title AS album_title, am.source_url AS album_source_url, am.sort_mode AS album_sort_mode, am.created_from_path AS album_created_from_path,
       coalesce(
@@ -185,7 +185,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
   }
 
   function findImageByHash(hash, spaceId) {
-    const sid = spaceId === undefined ? null : resolveSpaceId(spaceId);
+    const sid = resolveSpaceId(spaceId);
     if (sid == null) {
       return db.prepare(`SELECT e.id, e.deleted_at, i.storage_key FROM element_images i JOIN elements e ON e.id = i.element_id
         WHERE i.content_hash = ? ORDER BY e.deleted_at IS NOT NULL, e.id LIMIT 1`).get(hash);
@@ -195,7 +195,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
   }
 
   function findVideoByHash(hash, spaceId) {
-    const sid = spaceId === undefined ? null : resolveSpaceId(spaceId);
+    const sid = resolveSpaceId(spaceId);
     if (sid == null) {
       return db.prepare(`SELECT e.id, e.deleted_at, v.storage_key FROM element_videos v JOIN elements e ON e.id=v.element_id
         WHERE v.content_hash=? ORDER BY e.deleted_at IS NOT NULL, e.id LIMIT 1`).get(hash);

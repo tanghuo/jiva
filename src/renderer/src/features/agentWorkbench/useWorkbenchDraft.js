@@ -21,7 +21,7 @@ export default function useWorkbenchDraft(sessionId, onError) {
     const operation = entry.queue.catch(() => {}).then(async () => {
       if (entry.saved === entry.edit && entry.requestKey) return { ...entry };
       const edit = entry.edit, text = entry.text, attachments = [...entry.attachments], freshImageContext = entry.freshImageContext;
-      const saved = await request(`/api/agent/sessions/${id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: entry.revision, text, attachments, freshImageContext }) });
+      const saved = await request(`/api/agent/sessions/${id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: entry.revision, text, attachments, freshImageContext, qwenParameters: entry.qwenParameters }) });
       entry.revision = saved.revision; entry.requestKey = saved.requestKey; entry.saved = edit;
       if (current.current === id) notify();
       return { ...saved };

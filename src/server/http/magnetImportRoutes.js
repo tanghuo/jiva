@@ -13,6 +13,7 @@ export async function handleMagnetImportRoute(service, req, res, url, access) {
   else if (url.pathname === `${root}/clipboard-torrent` && req.method === 'POST') {
     try { json(res, 200, { input: await clipboardTorrent() }); } catch { throw httpError(400, '无法读取剪贴板种子，请使用“选择种子文件”'); }
   }
+  else if (url.pathname === root + '/pending-confirmations' && req.method === 'GET') json(res, 200, service.pendingConfirmations());
   else if (url.pathname === root && req.method === 'GET') json(res, 200, await service.status());
   else if (url.pathname === root && req.method === 'POST') json(res, 201, service.create(await readJson(req)));
   else if (url.pathname === `${root}/login` && req.method === 'POST') json(res, 200, await service.loginStart());

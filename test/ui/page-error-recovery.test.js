@@ -68,12 +68,12 @@ test('a library render failure shows the root recovery screen and can reload', o
 
 test('a workflow render failure stays inside its page and retains the library state', options, async t => {
   const { page, errors } = await setup(t);
-  await page.route('**/api/workflows', route => route.fulfill({ json: { workflows: null } }));
+  await page.route('**/api/workflows', route => route.fulfill({ json: { workflows: [null] } }));
   await page.getByRole('link', { name: '工作流', exact: true }).click();
   const alert = page.getByRole('alert').filter({ hasText: '工作流暂时无法显示' });
   await alert.waitFor();
   await alert.getByText('查看错误详情', { exact: true }).click();
-  assert.match(await alert.locator('pre').textContent(), /filter/);
+  assert.match(await alert.locator('pre').textContent(), /archivedAt/);
   await page.getByRole('button', { name: '全部内容', exact: true }).click();
   assert.equal(await page.getByRole('textbox', { name: '搜索内容', exact: true }).inputValue(), '保留搜索条件');
   await page.getByRole('link', { name: '工作流', exact: true }).click();

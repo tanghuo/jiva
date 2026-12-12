@@ -112,7 +112,7 @@ export default function ReferenceTray({ elements, collapsed, onCollapse, onRemov
       </button>
     </header>
     <div id="reference-tray-content" hidden={collapsed}>
-      <p className="reference-tray-hint">选好资料后点「问 Agent」，在工作台输入问题并发送。</p>
+      <p className="reference-tray-hint">图片 {elements.filter(item => item.kind === 'image').length} / 8 张，资料合计最多 12 份。{elements.filter(item => item.kind === 'image').length > 8 && '请先移除超出的图片。'}</p>
       <ul className="reference-tray-list">{elements.map((element) => {
         const label = element.label || elementLabel(element);
         return <li key={element.id}>

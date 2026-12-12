@@ -13,14 +13,17 @@ export function createVideoMarkerRepository(db, { getElement, vocabulary, public
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
   function video(id) {
-    if (getElement(id).kind !== "video") throw elementError("只有视频可以添加时间标注");
+    const element = getElement(id);
+    if (element.kind !== "video") throw elementError("只有视频可以添加时间标注");
+    return element;
   }
   function present(row) {
     if (!row) throw elementError("视频标注不存在", 404);
     const tags = db.prepare(`SELECT t.name FROM canonical_video_marker_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.marker_id=? ORDER BY t.id`).all(row.id).map((t) => t.name);
     const links = db.prepare(`SELECT e.id,e.kind,e.body,e.deleted_at,coalesce(i.original_name,v.original_name) AS original_name
       FROM video_marker_links l JOIN elements e ON e.id=l.target_id LEFT JOIN element_images i ON i.element_id=e.id
-      LEFT JOIN element_videos v ON v.element_id=e.id WHERE l.marker_id=?${visible} ORDER BY e.id`).all(row.id).map((e) => ({
+      LEFT JOIN element_videos v ON v.element_id=e.id WHERE l.marker_id=? AND e.space_id=(SELECT space_id FROM elements WHERE id=?)${visible}
+      ORDER BY e.id`).all(row.id, row.video_id).map((e) => ({
       id: e.id, kind: kindNames[e.kind], label: e.body.slice(0, 90) || e.original_name || elementKindLabels[kindNames[e.kind]], unavailable: Boolean(e.deleted_at),
     }));
     return { id: row.id, videoId: row.video_id, startMs: row.start_ms, endMs: row.end_ms, body: row.body, tags, links,
@@ -34,12 +37,14 @@ export function createVideoMarkerRepository(db, { getElement, vocabulary, public
     return present(row);
   }
   function saveBindings(id, videoId, content) {
-    const existing = new Set(db.prepare("SELECT target_id FROM video_marker_links WHERE marker_id=?").all(id).map((r) => r.target_id));
+    const spaceId = db.prepare("SELECT space_id AS id FROM elements WHERE id=?").get(videoId)?.id;
+    const existing = new Map(db.prepare(`SELECT l.target_id,e.space_id FROM video_marker_links l
+      JOIN elements e ON e.id=l.target_id WHERE l.marker_id=?`).all(id).map(row => [row.target_id, row.space_id]));
     for (const targetId of content.targetIds) {
       if (targetId === videoId) throw elementError("标注已属于当前视频，无需关联自身");
-      if (!existing.has(targetId)) getElement(targetId);
+      const targetSpace = existing.get(targetId) ?? getElement(targetId).spaceId;
+      if (targetSpace !== spaceId) throw elementError("视频标注不能跨空间关联内容");
     }
-    const spaceId = db.prepare("SELECT space_id AS id FROM elements WHERE id=?").get(videoId)?.id;
     const canonicalNames = vocabulary.tags(content.tags, spaceId);
     if (spaceId == null) {
       db.prepare(`DELETE FROM video_marker_tags WHERE marker_id=? AND tag_id NOT IN
@@ -67,7 +72,7 @@ export function createVideoMarkerRepository(db, { getElement, vocabulary, public
   return {
     get,
     list(videoId, { q = "", tags = [], page = 1, pageSize = 36 } = {}) {
-      video(videoId);
+      const { spaceId } = video(videoId);
       const clauses = ["m.video_id=?"], values = [videoId];
       if (q) {
         const search = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
@@ -77,7 +82,7 @@ export function createVideoMarkerRepository(db, { getElement, vocabulary, public
       }
       for (const name of tags) {
         clauses.push("EXISTS(SELECT 1 FROM canonical_video_marker_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.marker_id=m.id AND t.normalized_name=?)");
-        values.push(vocabulary.tag(name)?.normalizedName ?? name.toLowerCase());
+        values.push(vocabulary.tag(name, spaceId)?.normalizedName ?? name.toLowerCase());
       }
       const where = clauses.join(" AND ");
       const total = db.prepare(`SELECT count(*) AS n FROM video_markers m WHERE ${where}`).get(...values).n;
@@ -125,12 +130,12 @@ export function createVideoMarkerRepository(db, { getElement, vocabulary, public
       });
     },
     references(targetId, { page = 1, pageSize = 36 } = {}) {
-      getElement(targetId);
+      const { spaceId } = getElement(targetId);
       const from = `FROM video_marker_links l JOIN video_markers m ON m.id=l.marker_id JOIN elements e ON e.id=m.video_id
-        JOIN element_videos v ON v.element_id=e.id WHERE l.target_id=? AND e.deleted_at IS NULL${visible}`;
-      const total = db.prepare(`SELECT count(*) AS n ${from}`).get(targetId).n;
+        JOIN element_videos v ON v.element_id=e.id WHERE l.target_id=? AND e.space_id=? AND e.deleted_at IS NULL${visible}`;
+      const total = db.prepare(`SELECT count(*) AS n ${from}`).get(targetId, spaceId).n;
       const references = db.prepare(`SELECT m.id,m.video_id AS videoId,m.start_ms AS startMs,m.end_ms AS endMs,m.body,v.original_name AS videoName ${from}
-        ORDER BY m.video_id DESC,m.start_ms,m.id LIMIT ? OFFSET ?`).all(targetId, pageSize, (page - 1) * pageSize);
+        ORDER BY m.video_id DESC,m.start_ms,m.id LIMIT ? OFFSET ?`).all(targetId, spaceId, pageSize, (page - 1) * pageSize);
       return { references, pagination: { total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)) } };
     },
   };

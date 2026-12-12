@@ -29,6 +29,8 @@ export function createMagnetImportRepository(db) {
     },
     eventCount: id => db.prepare('SELECT count(*) AS n FROM magnet_import_events WHERE run_id=?').get(Number(id)).n,
     list: () => db.prepare('SELECT id FROM magnet_imports ORDER BY id DESC LIMIT 300').all().map(r => get(r.id)),
+    pendingConfirmations: () => db.prepare("SELECT id,data->>'$.remoteName' AS title FROM magnet_imports WHERE state=? ORDER BY id DESC")
+      .all(importStates.indexOf('confirmation')),
     runnable: () => db.prepare('SELECT id FROM magnet_imports WHERE state IN(0,1) ORDER BY id').all().map(r => get(r.id)),
     connections: () => db.prepare('SELECT id,account_id AS accountId,name,enabled FROM import_connections').all(),
     connection(id) { const c = repo.connections().find(c => c.id === Number(id)); if (!c) throw importError('115 连接不存在', 404); return c; },

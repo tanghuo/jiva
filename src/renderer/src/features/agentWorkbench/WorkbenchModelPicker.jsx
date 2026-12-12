@@ -1,22 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { rememberModel } from './workbenchModelMemory.js';
+import useWorkbenchPopover from './useWorkbenchPopover.js';
 
 const efforts = { low: '低', medium: '中', high: '高', xhigh: '极高' };
 
 export default function WorkbenchModelPicker({ engine, model, effort, engines, models, modelState, retryModels, busy, change, selectEngine, loadModels, connectAntigravity }) {
-  const [panel, setPanel] = useState(null), [position, setPosition] = useState({}), [custom, setCustom] = useState('');
+  const [panel, setPanel] = useState(null), [custom, setCustom] = useState('');
   const root = useRef(null), popup = useRef(null), trigger = useRef(null);
+  useWorkbenchPopover(panel, trigger, popup);
   const options = models.some(value => value.id === model) || !model ? models : [{ id: model, label: model }, ...models];
   function close(focus = false) { setPanel(null); if (focus) trigger.current?.focus(); }
   function open(event, next) {
     if (panel === next) { close(); return; }
     trigger.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const above = rect.top >= window.innerHeight - rect.bottom;
-    setPosition({ left: Math.max(12, Math.min(rect.left, window.innerWidth - 312)),
-      ...(above ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 }),
-      maxHeight: Math.max(0, (above ? rect.top : window.innerHeight - rect.bottom) - 20) });
     setPanel(next);
     if (next === 'models') loadModels();
   }
@@ -40,7 +37,7 @@ export default function WorkbenchModelPicker({ engine, model, effort, engines, m
   }}>
     <button type="button" className="workbench-config-trigger" aria-label="选择模型与推理强度" aria-haspopup="dialog" aria-expanded={panel === 'models'} disabled={busy} onClick={event => open(event, 'models')}><span>{options.find(value => value.id === model)?.label || model || '选择模型'}</span><ChevronDown size={13} /></button>
     <button type="button" className="workbench-config-trigger" aria-label="选择推理强度" aria-haspopup="dialog" aria-expanded={panel === 'effort'} disabled={busy} onClick={event => open(event, 'effort')}>{efforts[effort] || effort}<ChevronDown size={13} /></button>
-    {panel && <div ref={popup} tabIndex={-1} className="workbench-model-popover" style={position} role="dialog" aria-label={panel === 'models' ? '选择模型' : '推理强度'}>
+    {panel && <div ref={popup} tabIndex={-1} className="workbench-model-popover" role="dialog" aria-label={panel === 'models' ? '选择模型' : '推理强度'}>
       <header>{panel === 'models' ? '选择模型' : '推理强度'}</header>
       {panel === 'models' ? <>
         {selectEngine && <div className="workbench-engine-options" role="group" aria-label="执行引擎">{engines.map(value => <button type="button" key={value.id} aria-pressed={engine === value.id} disabled={busy} onClick={() => selectEngine(value.id)}>{value.label}</button>)}</div>}

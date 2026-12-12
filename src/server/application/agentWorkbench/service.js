@@ -1,12 +1,13 @@
 import { mkdir, realpath, stat, readFile, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { openWorkbenchEngine, describeCodexWorkbench, describeGrokWorkbench, describeAntigravityWorkbench, createTerminalRuntime, grokTerminalOperation, workbenchGitSnapshot } from '../executorsPort.js';
-import { agentError, requestKey, agentText, activeTurnStates, usesImageTask } from '../../../shared/domain/agentWorkbench/contracts.js';
+import { openWorkbenchEngine, describeCodexWorkbench, describeGrokWorkbench, describeAntigravityWorkbench, createTerminalRuntime, grokTerminalOperation, workbenchGitSnapshot, acquireExternalResource } from '../executorsPort.js';
+import { agentError, requestKey, agentText, activeTurnStates, usesImageTask, imageRedrawCounts } from '../../../shared/domain/agentWorkbench/contracts.js';
 import { registerWorkspace, containsPath, pathIdentity, localPath } from './workspaces.js';
 import { createFileGateway } from './files.js';
 import { workflowAgentTools, workflowCallChain } from '../../../shared/domain/agentWorkbench/workflow.js';
 import { createWikiTemplate } from './wikiTemplate.js';
+import { createPromptMixer, defaultPromptModel, promptModelSelection } from './promptMixer.js';
 import { learningContext } from './learningContext.js';
 import { createLearningCapabilities } from './learningCapabilities.js';
 import { createLearningAgent } from './learningAgent.js';
@@ -14,7 +15,9 @@ import { approvalMode, liveApprovalPolicy } from '../../../shared/domain/agentWo
 import { toolStatus } from '../../../shared/domain/agentWorkbench/events.js';
 import { createTurnChanges } from './changes.js';
 import { antigravityReadOnlyCommand } from './antigravityApproval.js';
-import { maxImageConversationReferences } from '../../../shared/domain/agentWorkbench/attachments.js';
+import { normalizeQwenParameters } from '../../../shared/domain/workflow/qwenChatParameters.js';
+import { imageReferenceLimit } from '../../../shared/domain/agentWorkbench/attachments.js';
+import { validExecutable } from '../../../shared/domain/executablePath.js';
 
 export async function createAgentWorkbenchService({ repo, dataDir, executionConfig, wiki, analyzeLearning, openEngine = openWorkbenchEngine, describeGrok = describeGrokWorkbench, describeAntigravity = describeAntigravityWorkbench, initiallyEnabled = true, tools, tasks, commandStore, applicationToolsVerified = false, codexVerified = false }) {
   const configFile = path.join(dataDir, 'agent-workbench.json'), neutralCwd = path.join(dataDir, 'agent-runtime', 'neutral');
@@ -33,6 +36,19 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
   const activeJob = id => [...active.values()].find(job => job.sessionId === Number(id));
   const withApprovalUpdate = session => ({ ...session, approvalUpdate: activeJob(session.id)?.approvalUpdate });
   const modelReads = new Set(), modelController = new AbortController();
+  let refinementDefault = config.promptRefinerDefault ?? null;
+  let settingsWrite = Promise.resolve();
+  const separateRefinerCli = Boolean(config.promptRefinerCodexExecutable);
+  function refinementConfig() {
+    const base = executionConfig();
+    if (!separateRefinerCli) return base;
+    const executable = config.promptRefinerCodexExecutable;
+    if (!validExecutable(executable) || !path.isAbsolute(executable)) throw agentError('INVALID_CONFIG', '提示词优化需要本机 Codex 程序的绝对路径。');
+    return { ...base, codexCli: { ...base.codexCli, executable,
+      ...(base.codexCli.reuseLocalAuth && { codexHome: path.join(dataDir, 'prompt-refiner-codex') }) } };
+  }
+  const promptMixer = createPromptMixer({ dataDir, cwd: neutralCwd, executionConfig, refinementConfig, library: repo.promptLibrary,
+    getRefinementDefault: () => refinementDefault && promptModelSelection(refinementDefault) });
   repo.recover();
   const turnChanges = createTurnChanges({ repo, dataDir });
   function ready() { if (!enabled || closing) throw agentError('WORKBENCH_DISABLED', '工作台尚未启用或正在关闭', 409); }
@@ -125,9 +141,10 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
     }
   }
   async function run(job) {
-    let engine, terminals, turn, snapshot, emitted = Promise.resolve(), text = '', textTimer, textBytes = 0, textType = 'message.delta', messageMeta = {};
+    let engine, terminals, turn, snapshot, release, emitted = Promise.resolve(), text = '', textTimer, textBytes = 0, textType = 'message.delta', messageMeta = {};
     const flush = () => { clearTimeout(textTimer); textTimer = null; if (text) { const value = text; text = ''; repo.event(turn.id, turn.generation, textType, { ...messageMeta, text: value }); } };
     try {
+      if (job.imageRedraw) release = await acquireExternalResource('codex-image-redraw', job.controller.signal);
       const session = repo.session(job.sessionId), workspace = repo.workspace(session.workspaceId);
       checkToolset(session);
       job.controller.signal.throwIfAborted();
@@ -160,7 +177,7 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
         setTimeout(() => { if (active.has(turn.id)) job.engine?.cancel(); }, 100);
       } });
       engine = await openEngine(settings(session), { engine: session.engine, cwd: workspace.path, neutralCwd, sessionId: turn.input.freshImageContext ? null : session.engineSessionId, signal: job.controller.signal,
-        restricted: session.purpose === 'workflow' || session.data.restricted, imageConversation: session.data.imageConversation, approvalMode: mode, tools: applicationToolsVerified ? catalog(session) : [], onToolCall: callTool,
+        restricted: session.purpose === 'workflow' || session.data.restricted, imageConversation: session.data.imageConversation, imageRedraw: job.imageRedraw, approvalMode: mode, tools: applicationToolsVerified ? catalog(session) : [], onToolCall: callTool,
         async onEvent(type, data) {
           await emitted;
           const streamedText = type === 'message.delta' || type === 'reasoning.delta';
@@ -256,10 +273,47 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
     } finally {
       clearTimeout(textTimer); settleApprovals(job.id);
       try { await Promise.allSettled([engine?.close(), terminals?.close()]); }
-      finally { active.delete(job.id); }
+      finally { active.delete(job.id); release?.(); }
     }
   }
+  function launchTurn(turn, onDispatch) {
+    const job = { id: turn.id, sessionId: turn.sessionId, imageRedraw: Boolean(turn.input.redraw), controller: new AbortController(), onDispatch };
+    active.set(turn.id, job); job.promise = run(job);
+  }
+  function startImageTask(turn, session) {
+    const taskId = tasks.createImageTurnTask(turn, session);
+    repo.startTurn(turn.id, { imageTaskId: taskId });
+  }
+  async function cancelTurn(actual) {
+    if (!activeTurnStates.has(actual.state)) return actual;
+    if (actual.data.imageTaskId) {
+      const task = tasks.get(actual.data.imageTaskId, actual.sessionId);
+      tasks.cancel(task.id, task.sessionId, { revision: task.revision, requestKey: randomUUID() });
+      return repo.turn(actual.id);
+    }
+    repo.cancelling(actual.id); settleApprovals(actual.id);
+    tasks?.expireTurn(actual.id);
+    const job = active.get(actual.id);
+    if (job) {
+      job.engine?.cancel();
+      if (!job.engine) job.controller.abort();
+      await job.terminals?.close();
+      let timer;
+      try { await Promise.race([job.promise, new Promise(resolve => { timer = setTimeout(resolve, 1500); })]); }
+      finally { clearTimeout(timer); }
+      job.controller.abort(); await job.engine?.close(); await job.promise;
+    } else repo.finish(actual.id, actual.delivery === 'not_sent' ? 'cancelled' : 'unknown', { reason: '没有存活的执行连接' });
+    return repo.turn(actual.id);
+  }
   const service = {
+    removeWikiSource(id, sourceId, revision) {
+      repo.removeWikiSource(id, sourceId, attachmentId => {
+        const draft = tools.draft(id);
+        if (draft.revision !== revision) throw agentError('DRAFT_CONFLICT', '草稿已变化，请刷新后重试', 409);
+        tools.saveDraft(id, { ...draft, attachments: draft.attachments.filter(value => value !== attachmentId) });
+      });
+      return this.detail(id);
+    },
     async wikiTemplate(value = {}) { ready(); return wikiTemplate(value); },
     async executeWorkflowAgent(snapshot, value) {
       ready(); value.signal.throwIfAborted();
@@ -279,8 +333,19 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
         return { text };
       } finally { value.signal.removeEventListener('abort', abort); }
     },
-    status() { const config = executionConfig(); return { agentWorkbenchEnabled: enabled, applicationToolsVerified, imageEngines: tasks ? [...(codexVerified ? [{ id: 'codex-cli', label: 'Codex ImageGen' }] : []), { id: 'grok-build', label: 'Grok Build' }, { id: 'codex-direct', label: '直连生图' }] : [], engines: [{ id: 'grok-build', label: 'Grok', model: config.chat?.grokBuild?.model || 'grok-4.6', supportedVersion: '1.0.70 (f50904eaee6c)' }, ...(codexVerified ? [{ id: 'codex-cli', label: 'Codex', model: config.codexCli?.model || '', supportedVersion: '0.159.0', fileReads: 'native_full_disk' }] : []), { id: 'antigravity-acp', label: 'Antigravity', model: '', supportedVersion: '1.4.5', fileReads: 'native' }], executionBoundary: 'Grok 命令以当前用户权限运行；Codex 与 Antigravity 使用原生文件访问及审批' }; },
-    async models(engine) {
+    status() { const config = executionConfig(); const workbenchTextModel = defaultPromptModel(config);
+      return { separateRefinerCli, promptRefinerOverride: refinementDefault, workbenchTextModel, promptRefinerDefault: defaultPromptModel(config, refinementDefault), agentWorkbenchEnabled: enabled, applicationToolsVerified, imageEngines: tasks ? [...(codexVerified ? [{ id: 'codex-cli', label: 'Codex ImageGen' }] : []), { id: 'grok-build', label: 'Grok Build' }, { id: 'codex-direct', label: '直连生图' }, { id: 'comfyui-qwen', label: 'Qwen 多图参考' }] : [], engines: [{ id: 'grok-build', label: 'Grok', model: config.chat?.grokBuild?.model || 'grok-4.6', supportedVersion: '1.0.70 (f50904eaee6c)' }, ...(codexVerified ? [{ id: 'codex-cli', label: 'Codex', model: config.codexCli?.model || '', supportedVersion: '0.159.0', fileReads: 'native_full_disk' }] : []), { id: 'antigravity-acp', label: 'Antigravity', model: '', supportedVersion: '1.4.5', fileReads: 'native' }], executionBoundary: 'Grok 命令以当前用户权限运行；Codex 与 Antigravity 使用原生文件访问及审批' }; },
+    promptPool() { ready(); return promptMixer.read(); },
+    promptLibrary(params) { ready(); return promptMixer.entries(params); },
+    saveQuickPrompt(input) { ready(); return promptMixer.saveQuick(input); },
+    async generatePrompt(mode, input, signal) {
+      ready();
+      const combined = AbortSignal.any([modelController.signal, signal, AbortSignal.timeout(180000)]);
+      const job = promptMixer[mode](input, combined);
+      modelReads.add(job);
+      try { return await job; } finally { modelReads.delete(job); }
+    },
+    async models(engine, forRefinement = false) {
       if (closing) throw agentError('WORKBENCH_CLOSED', '工作台正在关闭', 503);
       const promise = (async () => {
         const signal = AbortSignal.any([modelController.signal, AbortSignal.timeout(engine === 'antigravity-acp' ? 60000 : 30000)]);
@@ -290,7 +355,7 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
           return describeGrok({ executable: grok.executable || 'grok', model: grok.model || 'grok-4.6' }, { cwd: neutralCwd, signal });
         }
         if (engine !== 'codex-cli' || !codexVerified) throw agentError('UNSUPPORTED_ENGINE', '引擎尚未通过验收');
-        return describeCodexWorkbench(executionConfig(), { cwd: neutralCwd, signal });
+        return describeCodexWorkbench(forRefinement ? refinementConfig() : executionConfig(), { cwd: neutralCwd, signal });
       })();
       modelReads.add(promise);
       try { return await promise; } finally { modelReads.delete(promise); }
@@ -307,10 +372,25 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
       return connection.promise;
     },
     async configure(value) {
-      if (typeof value.agentWorkbenchEnabled !== 'boolean') throw agentError('INVALID_CONFIG', '需要工作台启用状态');
-      if (!value.agentWorkbenchEnabled && (active.size || resuming.size || tasks?.hasActive())) throw agentError('ACTIVE_TURNS', '请先停止并核对工作台中的活动轮次和独立任务', 409);
-      const temp = `${configFile}.${randomUUID()}.tmp`; await writeFile(temp, JSON.stringify({ primaryWorkbench: true, agentWorkbenchEnabled: value.agentWorkbenchEnabled })); await rename(temp, configFile);
-      enabled = value.agentWorkbenchEnabled; if (enabled) tasks?.schedule(); return this.status();
+      const { agentWorkbenchEnabled, promptRefinerDefault } = value || {};
+      if ((agentWorkbenchEnabled === undefined && promptRefinerDefault === undefined) ||
+        (agentWorkbenchEnabled !== undefined && typeof agentWorkbenchEnabled !== 'boolean')) throw agentError('INVALID_CONFIG', '工作台设置无效');
+      const selection = promptRefinerDefault == null ? promptRefinerDefault : promptModelSelection(promptRefinerDefault);
+      const write = settingsWrite.then(async () => {
+        if (agentWorkbenchEnabled === false && (active.size || resuming.size || tasks?.hasActive()))
+          throw agentError('ACTIVE_TURNS', '请先停止并核对工作台中的活动轮次和独立任务', 409);
+        const nextEnabled = agentWorkbenchEnabled ?? enabled;
+        const nextModel = selection === undefined ? refinementDefault : selection;
+        const temp = `${configFile}.${randomUUID()}.tmp`;
+        await writeFile(temp, JSON.stringify({ ...config, primaryWorkbench: true, agentWorkbenchEnabled: nextEnabled, promptRefinerDefault: nextModel ?? undefined }));
+        await rename(temp, configFile);
+        enabled = nextEnabled;
+        refinementDefault = nextModel;
+        if (agentWorkbenchEnabled === true) tasks?.schedule();
+        return this.status();
+      });
+      settingsWrite = write.catch(() => {});
+      return write;
     },
     workspace(input) { ready(); return registerWorkspace(repo, dataDir, input); },
     initializeLearning(input) { ready(); return learningCapabilities.initialize(input); },
@@ -330,7 +410,7 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
       ready();
       if (!this.status().imageEngines.some(item => item.id === engine)) throw agentError('UNSUPPORTED_ENGINE', '此生图引擎未启用');
       const config = executionConfig();
-      const { model, effort } = (engine === 'grok-build' ? config.imageGeneration?.grokBuild : config.codexCli) || {};
+      const { model, effort } = (engine === 'comfyui-qwen' ? { model: 'Qwen Image 2.1' } : engine === 'grok-build' ? config.imageGeneration?.grokBuild : config.codexCli) || {};
       const workspace = await registerWorkspace(repo, dataDir, { kind: 'scratch', trusted: true });
       ready();
       return repo.createSession({ workspaceId: workspace.id, engine, purpose: 'interactive', policy: { approvalMode: 'ask', write: 'ask', readRoots: [] }, data: { title: '生图对话', model: model || (engine === 'codex-direct' ? 'gpt-5.5' : null), effort: effort || 'medium', restricted: true, imageConversation: true, toolsetHash: toolsetHash(engine, false) } });
@@ -358,11 +438,28 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
       // A turn already opening the engine keeps the pair it read. The next turn uses this one.
       return repo.updateSessionModel(Number(id), model, value.effort);
     },
-    list: () => repo.list(), detail: id => ({ ...repo.detail(id), session: withApprovalUpdate(repo.session(id)), ...(tasks && { tasks: tasks.list(id), operations: tasks.operations(id), artifacts: tasks.artifacts(id) }), ...(tools && { proposals: tools.proposals(id), draft: tools.draft(id) }) }), events: (id, after) => repo.events(id, after),
+    list: () => repo.list(),
+    detail(id) {
+      const detail = repo.detail(id);
+      return {
+        ...detail,
+        session: withApprovalUpdate(detail.session),
+        ...(tasks && { turns: tasks.withReplyReceipts(detail.turns), tasks: tasks.list(id),
+          operations: tasks.operations(id), artifacts: tasks.artifacts(id) }),
+        ...(tools && { proposals: tools.proposals(id), draft: tools.draft(id) }),
+      };
+    },
+    events: (id, after) => repo.events(id, after),
     subscribe: listener => repo.subscribe(listener),
     unreadResults: id => repo.unreadResults(id),
     markResultRead: (id, seq) => repo.markResultRead(id, seq),
-    saveDraft(id, value) { return tools.saveDraft(id, value); },
+    saveDraft(id, value) {
+      if (value.qwenParameters !== undefined) {
+        if (repo.session(Number(id)).engine !== 'comfyui-qwen') throw agentError('INVALID_INPUT', '仅 Qwen 会话支持这些生图参数');
+        value = { ...value, qwenParameters: normalizeQwenParameters(value.qwenParameters) };
+      }
+      return tools.saveDraft(id, value);
+    },
     commandOutput(turnId, commandId, offset) { repo.turn(turnId); return commandStore.page(turnId, commandId, offset); },
     changes(id) { return turnChanges.get(Number(id)); },
     async undoChanges(id, value) {
@@ -401,6 +498,10 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
       ready(); const key = requestKey(value.requestKey), input = { text: agentText(value.text) };
       const session = repo.session(Number(id));
       const taskImage = session.data.imageConversation && usesImageTask(session.engine);
+      if (value.qwenParameters !== undefined) {
+        if (session.engine !== 'comfyui-qwen') throw agentError('INVALID_INPUT', '仅 Qwen 会话支持这些生图参数');
+        input.qwenParameters = normalizeQwenParameters(value.qwenParameters);
+      }
       if (value.freshImageContext === true) {
         if (!session.data.imageConversation || session.engine !== 'codex-cli') throw agentError('INVALID_INPUT', '仅 Codex 生图会话支持独立生图上下文');
         input.freshImageContext = true;
@@ -409,7 +510,7 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
       if (value.artifactIds !== undefined) {
         if (!Array.isArray(value.artifactIds) || value.artifactIds.length > 8 || value.artifactIds.some(id => !Number.isSafeInteger(id) || id < 1)) throw agentError('INVALID_REFERENCES', '附件最多 8 个');
         const imageConversation = session.data.imageConversation;
-        if (imageConversation && session.engine !== 'grok-build' && value.artifactIds.length > maxImageConversationReferences) throw agentError('INVALID_REFERENCES', `参考图最多 ${maxImageConversationReferences} 张`);
+        if (imageConversation && value.artifactIds.length > imageReferenceLimit(session.engine)) throw agentError('INVALID_REFERENCES', `参考图最多 ${imageReferenceLimit(session.engine)} 张`);
         for (const artifactId of value.artifactIds) {
           const artifact = tasks.artifact(artifactId, Number(id));
           if (imageConversation && artifact.type !== 'image') throw agentError('NOT_IMAGE', '生图对话只接受图片附件');
@@ -417,16 +518,34 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
         input.artifactIds = [...new Set(value.artifactIds)];
       }
       if (taskImage) {
-        const turn = repo.queueTurn(session.id, key, input, queued => {
-          const taskId = tasks.createImageTurnTask(queued, session);
-          repo.startTurn(queued.id, { imageTaskId: taskId });
-        });
+        const turn = repo.queueTurn(session.id, key, input, queued => startImageTask(queued, session));
         if (!turn.reused) tasks.schedule();
         return turn;
       }
       const turn = repo.queueTurn(Number(id), key, input);
-      if (!turn.reused) { const job = { id: turn.id, sessionId: turn.sessionId, controller: new AbortController(), onDispatch }; active.set(turn.id, job); job.promise = run(job); }
+      if (!turn.reused) launchTurn(turn, onDispatch);
       return turn;
+    },
+    redrawImages(id, value) {
+      ready();
+      const key = requestKey(value?.requestKey), session = repo.session(id);
+      const taskImage = usesImageTask(session.engine);
+      if (!session.data.imageConversation || session.purpose !== 'interactive' || !taskImage && session.engine !== 'codex-cli') throw agentError('INVALID_INPUT', '只有生图会话可以再抽');
+      if (!Number.isSafeInteger(value.sourceTurnId) || value.sourceTurnId < 1 || !imageRedrawCounts.includes(value.count)) throw agentError('INVALID_INPUT', '请选择原生图轮次和抽图张数');
+      const source = repo.turn(value.sourceTurnId);
+      if (source.sessionId !== session.id) throw agentError('NOT_FOUND', '原轮次不属于此会话', 404);
+      if (activeTurnStates.has(source.state) || resuming.has(session.id)) throw agentError('STATE_CONFLICT', '请等当前轮次结束后再抽', 409);
+      const input = { text: source.input.text, artifactIds: source.input.artifactIds || [],
+        ...(session.engine === 'comfyui-qwen' && { qwenParameters: source.input.qwenParameters || {} }),
+        ...(session.engine === 'codex-cli' && { freshImageContext: true }),
+        redraw: { sourceTurnId: source.id, count: value.count },
+      };
+      const turns = repo.queueImageRedraws(session.id, key, input, taskImage ? turn => startImageTask(turn, session) : undefined);
+      if (!turns[0].reused) {
+        if (taskImage) tasks.schedule();
+        else turns.forEach(turn => launchTurn(turn));
+      }
+      return { turns };
     },
     decide(id, value) {
       const result = repo.decide(Number(id), value), entry = waiting.get(Number(id));
@@ -470,27 +589,15 @@ export async function createAgentWorkbenchService({ repo, dataDir, executionConf
       });
     },
     async cancel(id) {
-      const actual = repo.turn(Number(id)); if (!activeTurnStates.has(actual.state)) return actual;
-      if (actual.data.imageTaskId) {
-        const task = tasks.get(actual.data.imageTaskId, actual.sessionId);
-        tasks.cancel(task.id, task.sessionId, { revision: task.revision, requestKey: randomUUID() });
-        return repo.turn(actual.id);
-      }
-      repo.cancelling(actual.id); settleApprovals(actual.id);
-      tasks?.expireTurn(actual.id);
-      const job = active.get(actual.id);
-      if (job) {
-        job.engine?.cancel();
-        await job.terminals?.close();
-        if (!job.engine) job.controller.abort();
-        let timer;
-        try { await Promise.race([job.promise, new Promise(resolve => { timer = setTimeout(resolve, 1500); })]); }
-        finally { clearTimeout(timer); }
-        job.controller.abort(); await job.engine?.close(); await job.promise;
-      } else repo.finish(actual.id, actual.delivery === 'not_sent' ? 'cancelled' : 'unknown', { reason: '没有存活的执行连接' });
+      const actual = repo.turn(Number(id));
+      if (!actual.input.redraw) return cancelTurn(actual);
+      const batch = repo.detail(actual.sessionId).turns.filter(turn => turn.input.redraw && turn.generation === actual.generation);
+      const results = await Promise.allSettled(batch.map(cancelTurn));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
       return repo.turn(actual.id);
     },
-    async close() { closing = true; modelController.abort(); const connection = antigravityConnection; connection?.controller.abort(); const loads = [...resuming.values()]; for (const load of loads) load.controller.abort(); await Promise.allSettled([learningCapabilities.close(), ...modelReads, connection?.promise, ...loads.map(load => load.done), ...[...active.keys()].map(id => this.cancel(id))]); },
+    async close() { closing = true; modelController.abort(); const connection = antigravityConnection; connection?.controller.abort(); const loads = [...resuming.values()]; for (const load of loads) load.controller.abort(); await Promise.allSettled([learningCapabilities.close(), ...modelReads, connection?.promise, ...loads.map(load => load.done), ...[...active.keys()].map(id => cancelTurn(repo.turn(id)))]); },
   };
   const wikiTemplate = createWikiTemplate({ repo, wiki, tasks, tools, workspace: () => registerWorkspace(repo, dataDir, { kind: 'scratch', trusted: true }), createSession(workspace, data) {
     const settings = executionConfig().chat?.grokBuild || {}, allowedTools = workflowAgentTools;

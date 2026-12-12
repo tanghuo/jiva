@@ -5,7 +5,6 @@ import {
 } from "./liquidGlass.js";
 
 const SURFACE_OPTS = {
-  sidebar: { blur: 4, scale: 36, bezel: 24, alpha: 0.22 },
   search: { blur: 2.4, scale: 26, bezel: 11, alpha: 0.36 },
   plate: { blur: 2, scale: 26, bezel: 12, alpha: 0.26 },
 };
@@ -27,7 +26,7 @@ function isLibraryFloatingSearch(element) {
 }
 
 /**
- * Applies liquid glass to the sidebar, library search capsule, and filter bar.
+ * Applies liquid glass to search and floating filter bars.
  * Settings toggle + Chromium support + prefers-reduced-transparency gate activation.
  */
 export default function LiquidGlassController({ enabled, atmosphere = "full" }) {
@@ -89,10 +88,9 @@ export default function LiquidGlassController({ enabled, atmosphere = "full" }) 
         const alive = entry.element?.isConnected;
         if (!alive) { entry.dispose(); surfaces.splice(i, 1); }
       }
-      attach(document.querySelector(".wiki-sidebar"), "sidebar");
       const search = document.querySelector(".wiki-main .ui-float-search .wiki-search");
       if (isLibraryFloatingSearch(search)) attach(search, "search");
-      const toolbar = document.querySelector(".wiki-main .ui-float-capsule.wiki-toolbar");
+      const toolbar = document.querySelector(".wiki-main .ui-float-bottom .wiki-toolbar");
       if (toolbar) attach(toolbar, "plate");
     }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { finalWorkbenchReply } from './workbenchSessionSearch.js';
 import { agentHash } from './agentWorkbenchRepository.js';
 import { agentError, taskStates, approvalStates } from '../../shared/domain/agentWorkbench/contracts.js';
 
@@ -17,17 +18,45 @@ export function createAgentTaskRepository(db, onImageTurnState) {
     const { seq } = db.prepare('UPDATE agent_sessions SET seq=seq+1 WHERE id=? RETURNING seq').get(sessionId);
     db.prepare('INSERT INTO agent_events(session_id,seq,turn_id,generation,type,data,created_at) VALUES(?,?,?,?,?,?,?)').run(sessionId, seq, turnId, t.generation, type, JSON.stringify(data), Date.now());
   }
-  const task = id => { const t = row('agent_tasks', id); return { id: t.id, sessionId: t.owner_session_id, turnId: t.origin_turn_id, operationId: t.operation_id, kind: t.kind, inputHash: t.input_hash, executor: parse(t.executor), state: taskStates[t.state], attemptId: t.attempt_id, cancelRequested: !!t.cancel_requested, revision: t.revision, data: parse(t.data) }; };
-  const operation = id => {
-    const r = db.prepare('SELECT * FROM agent_operations WHERE public_id=?').get(id);
-    if (!r) throw agentError('NOT_FOUND', '付费操作不存在', 404);
-    return { id: r.public_id, internalId: r.id, sessionId: r.owner_session_id, turnId: r.origin_turn_id, kind: r.kind, hash: r.input_hash, input: parse(r.input), executor: parse(r.executor), state: approvalStates[r.state], taskId: r.task_id, expiresAt: r.expires_at };
-  };
-  const artifact = (id, sessionId) => {
-    const a = db.prepare('SELECT a.* FROM agent_artifacts a JOIN agent_artifact_refs r ON a.id=r.artifact_id WHERE a.id=? AND r.session_id=?').get(id, sessionId);
-    if (!a) throw agentError('ARTIFACT_DENIED', '产物不存在或未授权给此会话', 404);
-    return { id: a.id, type: a.type, storageKey: a.storage_key, hash: a.hash, byteSize: a.byte_size, mimeType: a.mime_type, producer: a.producer, taskId: a.task_id, turnId: a.turn_id, metadata: parse(a.metadata) };
-  };
+  function presentTask(row) {
+    return { id: row.id, sessionId: row.owner_session_id, turnId: row.origin_turn_id, operationId: row.operation_id,
+      kind: row.kind, inputHash: row.input_hash, executor: parse(row.executor), state: taskStates[row.state],
+      attemptId: row.attempt_id, cancelRequested: !!row.cancel_requested, revision: row.revision, data: parse(row.data) };
+  }
+  function presentOperation(row) {
+    return { id: row.public_id, internalId: row.id, sessionId: row.owner_session_id, turnId: row.origin_turn_id,
+      kind: row.kind, hash: row.input_hash, input: parse(row.input), executor: parse(row.executor),
+      state: approvalStates[row.state], taskId: row.task_id, expiresAt: row.expires_at };
+  }
+  function presentArtifact(row) {
+    return { id: row.id, type: row.type, storageKey: row.storage_key, hash: row.hash, byteSize: row.byte_size,
+      mimeType: row.mime_type, producer: row.producer, taskId: row.task_id, turnId: row.turn_id, metadata: parse(row.metadata) };
+  }
+  const task = id => presentTask(row('agent_tasks', id));
+  function operation(id) {
+    const value = db.prepare('SELECT * FROM agent_operations WHERE public_id=?').get(id);
+    if (!value) throw agentError('NOT_FOUND', '付费操作不存在', 404);
+    return presentOperation(value);
+  }
+  function artifact(id, sessionId) {
+    const value = db.prepare('SELECT a.* FROM agent_artifacts a JOIN agent_artifact_refs r ON a.id=r.artifact_id WHERE a.id=? AND r.session_id=?').get(id, sessionId);
+    if (!value) throw agentError('ARTIFACT_DENIED', '产物不存在或未授权给此会话', 404);
+    return presentArtifact(value);
+  }
+  const receiptSource = `FROM agent_commands c JOIN elements e ON e.id=json_extract(c.result,'$.elementId')
+    JOIN spaces s ON s.id=e.space_id WHERE c.scope='artifact.wiki'`;
+  const receiptFields = 'e.id AS elementId, e.space_id AS spaceId, s.name AS spaceName, e.deleted_at AS deletedAt';
+  function wikiReceipt(id) {
+    return db.prepare(`SELECT ${receiptFields} ${receiptSource} AND c.request_key=?`).get(String(id)) || null;
+  }
+  function withWikiReceipts(items, prefix) {
+    if (!items.length) return items;
+    const keys = items.map(item => prefix + item.id);
+    const rows = db.prepare(`SELECT c.request_key, ${receiptFields} ${receiptSource}
+      AND c.request_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys));
+    const receipts = new Map(rows.map(({ request_key, ...receipt }) => [request_key, receipt]));
+    return items.map((item, index) => ({ ...item, wikiReceipt: receipts.get(keys[index]) ?? null }));
+  }
   function notify(id, stateChanged = false) {
     const t = task(id);
     event(t.sessionId, t.turnId, 'task.updated', t);
@@ -51,11 +80,42 @@ export function createAgentTaskRepository(db, onImageTurnState) {
         return notify(id);
       });
     },
-    wikiReceipt(id) { const row = db.prepare("SELECT result FROM agent_commands WHERE scope='artifact.wiki' AND request_key=?").get(String(id)); return row ? parse(row.result) : null; },
-    saveWikiReceipt(id, elementId) { db.prepare("INSERT OR IGNORE INTO agent_commands(scope,request_key,hash,result) VALUES('artifact.wiki',?,'',?)").run(String(id), JSON.stringify({ elementId })); return this.wikiReceipt(id); },
+    wikiReceipt,
+    withReplyReceipts: turns => withWikiReceipts(turns, 'reply:'),
+    finalReply: id => finalWorkbenchReply(db, id),
+    commitWiki(id, write) {
+      return atomic(() => {
+        const saved = wikiReceipt(id);
+        if (saved) return { element: { id: saved.elementId }, keepFile: false };
+        const result = write();
+        db.prepare("INSERT INTO agent_commands(scope,request_key,hash,result) VALUES('artifact.wiki',?,'',?) ON CONFLICT(scope,request_key) DO UPDATE SET result=excluded.result")
+          .run(String(id), JSON.stringify({ elementId: result.element.id }));
+        return result;
+      });
+    },
     findOperation(id) { return db.prepare('SELECT 1 FROM agent_operations WHERE public_id=?').get(id) ? operation(id) : null; },
     storageKeys: () => new Set(db.prepare('SELECT storage_key FROM agent_artifacts').all().map(row => row.storage_key)),
-    artifacts: sessionId => db.prepare('SELECT artifact_id FROM agent_artifact_refs WHERE session_id=? ORDER BY artifact_id DESC LIMIT 200').all(sessionId).map(row => artifact(row.artifact_id, sessionId)),
+    imageResults(before = null) {
+      const pageSize = 24;
+      const cursor = before === null ? '' : 'AND (a.created_at, a.id) < (SELECT created_at, id FROM agent_artifacts WHERE id=?)';
+      const rows = db.prepare(`SELECT a.id, a.created_at AS createdAt, a.turn_id AS turnId, s.id AS sessionId,
+          s.engine, s.data->>'$.title' AS sessionTitle, substr(t.input->>'$.text', 1, 240) AS prompt,
+          a.metadata->>'$.width' AS width, a.metadata->>'$.height' AS height
+        FROM agent_artifacts a
+        JOIN agent_turns t ON t.id=a.turn_id
+        JOIN agent_sessions s ON s.id=t.session_id
+        JOIN agent_artifact_refs r ON r.artifact_id=a.id AND r.session_id=s.id
+        WHERE s.purpose=0 AND s.data->>'$.imageConversation'=1
+          AND a.type='image' AND a.producer!='user-upload' ${cursor}
+        ORDER BY a.created_at DESC, a.id DESC LIMIT ?`).all(...(before === null ? [] : [before]), pageSize + 1);
+      const results = rows.slice(0, pageSize);
+      return { results, nextBefore: rows.length > pageSize ? results.at(-1).id : null };
+    },
+    artifacts(sessionId) {
+      const rows = db.prepare(`SELECT a.* FROM agent_artifact_refs r JOIN agent_artifacts a ON a.id=r.artifact_id
+        WHERE r.session_id=? ORDER BY r.artifact_id DESC LIMIT 200`).all(sessionId);
+      return withWikiReceipts(rows.map(presentArtifact), '');
+    },
     publishArtifact(sessionId, a) {
       return atomic(() => {
         if (!db.prepare('SELECT 1 FROM agent_sessions WHERE id=?').get(sessionId)) throw agentError('NOT_FOUND', '会话不存在', 404);
@@ -84,8 +144,8 @@ export function createAgentTaskRepository(db, onImageTurnState) {
       });
     },
     taskOperation(id) { const t = task(id), op = row('agent_operations', t.operationId); return operation(op.public_id); },
-    list: sessionId => db.prepare('SELECT id FROM agent_tasks WHERE owner_session_id=? ORDER BY id DESC LIMIT 100').all(sessionId).map(t => task(t.id)),
-    operations: sessionId => db.prepare('SELECT public_id FROM agent_operations WHERE owner_session_id=? ORDER BY id DESC LIMIT 100').all(sessionId).map(r => operation(r.public_id)),
+    list: sessionId => db.prepare('SELECT * FROM agent_tasks WHERE owner_session_id=? ORDER BY id DESC LIMIT 100').all(sessionId).map(presentTask),
+    operations: sessionId => db.prepare('SELECT * FROM agent_operations WHERE owner_session_id=? ORDER BY id DESC LIMIT 100').all(sessionId).map(presentOperation),
     submitConfirmed(value) {
       return atomic(() => {
         const op = this.submit(value);
@@ -186,7 +246,7 @@ export function createAgentTaskRepository(db, onImageTurnState) {
       db.prepare('UPDATE agent_operations SET state=3 WHERE origin_turn_id=? AND state=0').run(turnId);
       for (const p of pending) { const op = operation(p.public_id); event(op.sessionId, op.turnId, 'operation.updated', op); }
     }); },
-    queued: () => db.prepare('SELECT id FROM agent_tasks WHERE state=0 AND cancel_requested=0 ORDER BY id').all().map(t => task(t.id)),
+    queued: () => db.prepare('SELECT * FROM agent_tasks WHERE state=0 AND cancel_requested=0 ORDER BY id').all().map(presentTask),
     recover() {
       atomic(() => {
         db.prepare('UPDATE agent_operations SET state=3 WHERE state=0').run();

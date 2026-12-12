@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { request } from '../../api.js';
-import { configuredComfyuiWorkflow, maxComfyReferenceImages, maxComfyOutputImages } from '../../../../shared/domain/comfyui.js';
+import { configuredComfyuiWorkflow, isComfyReferenceNode, maxComfyReferenceImages, maxComfyOutputImages } from '../../../../shared/domain/comfyui.js';
 import { comfyuiConfig } from '../../../../shared/domain/comfyui.js';
 import { DialogFrame } from '../../ui/ConfirmDialog.jsx';
 import './comfyuiConfiguration.css';
@@ -19,22 +19,22 @@ function imageEntries(workflow, outputNodeId) {
     if (seen.has(id)) return;
     seen.add(id);
     const node = graph[id];
-    if (node.class_type === 'LoadImage' && typeof node.inputs.image === 'string') images.push({ nodeId: id, input: 'image' });
+    if (isComfyReferenceNode(node)) images.push({ nodeId: id, input: 'image' });
     for (const input of Object.values(node.inputs)) if (Array.isArray(input)) visit(String(input[0]));
   }
   visit(outputNodeId);
   return images;
 }
 
-function WorkflowParameter({ field, value, onChange, disabledReason = '' }) {
+export function WorkflowParameter({ field, value, onChange, disabledReason = '', displayLabel, optionLabels }) {
   const [draft, setDraft] = useState(String(value)), [error, setError] = useState('');
   const id = useId();
   const disabled = !!disabledReason;
   useEffect(() => { setDraft(String(value)); setError(''); }, [value, disabled]);
   const label = `工作流参数 ${field.label}`;
-  const display = parameterNames[field.input] || field.input;
+  const display = displayLabel || parameterNames[field.input] || field.input;
   if (field.type === 'BOOLEAN') return <label title={field.label}><input aria-label={label} type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} />{display}</label>;
-  if (field.type === 'COMBO') return <label title={field.label}>{display}<select aria-label={label} value={JSON.stringify(value)} onChange={(event) => onChange(JSON.parse(event.target.value))}>{!field.options.some((option) => option === value) && <option value={JSON.stringify(value)}>{String(value)}（当前值）</option>}{field.options.map((option) => <option key={JSON.stringify(option)} value={JSON.stringify(option)}>{String(option)}</option>)}</select></label>;
+  if (field.type === 'COMBO') return <label title={field.label}>{display}<select aria-label={label} value={JSON.stringify(value)} onChange={(event) => onChange(JSON.parse(event.target.value))}>{!field.options.some((option) => option === value) && <option value={JSON.stringify(value)}>{String(value)}（当前值）</option>}{field.options.map((option) => <option key={JSON.stringify(option)} value={JSON.stringify(option)}>{optionLabels?.[option] || String(option)}</option>)}</select></label>;
   if (field.type === 'INT' || field.type === 'FLOAT') return <label title={field.label}>{display}<small id={`${id}-range`}>{field.type === 'INT' ? '整数' : '数字'} · {field.min ?? '不限'} ～ {field.max ?? '不限'}</small><input aria-label={label} aria-describedby={`${id}-range${disabled ? ` ${id}-disabled` : error ? ` ${id}-error` : ''}`} aria-invalid={!disabled && !!error} disabled={disabled} type="number" min={field.min} max={field.max} step={field.type === 'INT' ? 1 : field.step || 'any'} value={draft} onChange={(event) => {
     const control = event.target, number = control.valueAsNumber;
     setDraft(control.value);
@@ -99,10 +99,10 @@ function ComfyuiEditor({ value = {}, onChange, adapterId, onBusyChange, paramete
   let reachable = graph;
   try { if (value.outputNodeId) reachable = configuredComfyuiWorkflow({ ...value, prompt: null, imageInputs: [] }, { requirePrompt: false }); } catch { /* Incomplete choices are validated before execution. */ }
   const images = value.outputNodeId ? imageEntries(graph, value.outputNodeId).map((entry) => entry.nodeId) : [];
-  const fields = Object.entries(reachable).flatMap(([nodeId, node]) => node.class_type === 'LoadImage' ? [] : Object.entries(node.inputs).filter(([, field]) => typeof field === 'string').map(([input]) => ({ nodeId, input })));
+  const fields = Object.entries(reachable).flatMap(([nodeId, node]) => isComfyReferenceNode(node) ? [] : Object.entries(node.inputs).filter(([, field]) => typeof field === 'string').map(([input]) => ({ nodeId, input })));
   const mappings = value.imageInputs || [];
   const patch = (fields) => onChange({ ...value, ...fields });
-  const parameters = (record?.workflow === value.workflow ? record.fields : []).filter((field) => reachable[field.nodeId] && graph[field.nodeId]?.class_type !== 'LoadImage' && !(value.promptMode !== 'workflow' && value.prompt?.nodeId === field.nodeId && value.prompt.input === field.input));
+  const parameters = (record?.workflow === value.workflow ? record.fields : []).filter((field) => reachable[field.nodeId] && !isComfyReferenceNode(graph[field.nodeId]) && !(value.promptMode !== 'workflow' && value.prompt?.nodeId === field.nodeId && value.prompt.input === field.input));
   const selectedReference = referenceImages.find(image => image.id === referenceId) || referenceImages[0];
   async function matchReference() {
     if (!selectedReference) return;
@@ -158,7 +158,7 @@ function ComfyuiEditor({ value = {}, onChange, adapterId, onBusyChange, paramete
       <h4>参考图片</h4>
       <p>{images.length ? `该输出使用 ${images.length} 个图片入口。上游图片按下方顺序送入；未提供图片时沿用工作流原图。` : value.outputNodeId ? '该输出没有参考图片入口。' : '先选择生成结果，再识别参考图片入口。'}</p>
       {value.imageInputs === undefined && <p>旧配置仅在存在唯一 LoadImage 时自动匹配一张图；请在此明确选择入口。</p>}
-      {mappings.map((entry, index) => <div key={index}><label>第 {index + 1} 张参考图<select aria-label={`第 ${index + 1} 张参考图入口`} value={entry.nodeId} onChange={(event) => patch({ imageInputs: mappings.map((item, i) => i === index ? { nodeId: event.target.value, input: 'image' } : item) })}><option value="">选择 LoadImage 图片入口…</option>{images.map((id) => <option key={id} value={id} disabled={mappings.some((item, i) => i !== index && item.nodeId === id)}>{label(id)} → image</option>)}</select></label><button onClick={() => patch({ imageInputs: mappings.filter((_item, i) => i !== index) })}>移除第 {index + 1} 张映射</button></div>)}
+      {mappings.map((entry, index) => <div key={index}><label>第 {index + 1} 张参考图<select aria-label={`第 ${index + 1} 张参考图入口`} value={entry.nodeId} onChange={(event) => patch({ imageInputs: mappings.map((item, i) => i === index ? { nodeId: event.target.value, input: 'image' } : item) })}><option value="">选择图片入口…</option>{images.map((id) => <option key={id} value={id} disabled={mappings.some((item, i) => i !== index && item.nodeId === id)}>{label(id)} → image</option>)}</select></label><button onClick={() => patch({ imageInputs: mappings.filter((_item, i) => i !== index) })}>移除第 {index + 1} 张映射</button></div>)}
       <button disabled={mappings.length >= Math.min(maxComfyReferenceImages, images.length)} onClick={() => { const nodeId = images.find((id) => !mappings.some((entry) => entry.nodeId === id)); if (nodeId) patch({ imageInputs: [...mappings, { nodeId, input: 'image' }] }); }}>添加参考图映射</button>
       <span>已配置 {mappings.filter((entry) => images.includes(entry.nodeId)).length} / {Math.min(maxComfyReferenceImages, images.length)} 个参考图入口</span>
       </section>}

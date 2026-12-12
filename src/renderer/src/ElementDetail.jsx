@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, LoaderCircle, Pencil, Copy, Link2, Unlink, Trash2, Download, Monitor, Plus, History, MoreHorizontal } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, LoaderCircle, Pencil, Copy, Link2, Unlink, Trash2, Download, Monitor, Plus, History, MoreHorizontal, MessageCircle, ShoppingBasket } from "lucide-react";
 import { apiUrl, request } from "./api.js";
 import { recordElementUsage } from "./elementUsage.js";
 import useWikiResource from "./useWikiResource.js";
@@ -25,7 +25,7 @@ import { learningTopic } from "../../shared/domain/learning.js";
 import LearningContent from "./LearningContent.jsx";
 import LearningCapabilityAction from './LearningCapabilityAction.jsx';
 
-export default function ElementDetail({ id, contextId, markerId, videoPosition, navigation, prepared, relationPage: page, onRelationPage: setPage, restoreScroll = 0, externalRevision = 0, externalBusy = false, onBusyChange, onBack, onOpen, onChanged, onTrashed, onAddReference, onContentContextMenu, readOnly = false, headerActions, onRequestMove }) {
+export default function ElementDetail({ id, contextId, markerId, videoPosition, navigation, prepared, relationPage: page, onRelationPage: setPage, restoreScroll = 0, externalRevision = 0, externalBusy = false, onBusyChange, onBack, onOpen, onChanged, onTrashed, onAddReference, onContentContextMenu, readOnly = false, headerActions, onAskSource, onRequestMove }) {
   const [revision, setRevision] = useState(0);
   const [modal, setModal] = useState("");
   const [organizationResultId, setOrganizationResultId] = useState(null);
@@ -35,6 +35,7 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
   const [renaming, setRenaming] = useState(null);
   const [relationKind, setRelationKind] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [askingSource, setAskingSource] = useState(false);
   const videoPlayer = useRef(null);
   const visualMatches = useRef(null);
   const [seekPosition, setSeekPosition] = useState(videoPosition || null);
@@ -64,6 +65,7 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
   if (detail.data) retainedLearning.current = learningTopic(detail.data) ? detail.data : null;
   const element = detail.data || (detail.loading ? retainedVideo.current || retainedLearning.current : null);
   const topic = learningTopic(element);
+  const noteLead = element?.kind === "text" && !topic && element.body?.match(/^([^\s\n][^\r\n]{0,39})(?=\r?\n\s*\S)/u)?.[1];
   const canOrganize = element && !readOnly && !element.record && !element.localOnly;
   useEffect(() => { setSeekPosition(videoPosition || null); }, [videoPosition]);
   useEffect(() => { onBusyChange(busy); return () => onBusyChange(false); }, [busy, onBusyChange]);
@@ -140,25 +142,31 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
+  const heading = element && (topic?.title || elementLabel(element).trim().split(/\r?\n/)[0] || elementKindLabels[element.kind]);
+  const askLabel = element?.kind === 'image' ? '问这张图' : '问这篇笔记';
   const adjacentNavigation = element && navigation && <nav ref={imageNavigation} className={element.kind === "image" ? "wiki-image-navigation" : "wiki-detail-navigation"} aria-label="浏览相邻内容" aria-busy={navigation.switching || undefined}>
-    <button className="text-button" aria-label="上一条" title="上一条" onClick={navigation.switching ? undefined : navigation.previous} aria-disabled={navigation.switching || undefined} disabled={busy || externalBusy || !navigation.previous}><ChevronLeft size={element.kind === "image" ? 40 : 17} />{element.kind !== "image" && "上一条"}</button>
+    <button className="text-button" aria-label="上一条" title="上一条" onClick={navigation.switching ? undefined : navigation.previous} aria-disabled={navigation.switching || undefined} disabled={busy || externalBusy || !navigation.previous}><ChevronLeft size={element.kind === "image" ? 40 : 17} />{element.kind !== "image" && <span>上一条</span>}</button>
     <span className="wiki-detail-navigation-progress" role="status" aria-label={navigation.switching ? "正在切换内容" : navigation.loading ? "正在读取下一条" : undefined}>{(navigation.switching || navigation.loading) && <LoaderCircle size={16} />}</span>
-    <button className="text-button" aria-label="下一条" title="下一条" onClick={navigation.switching ? undefined : navigation.next} aria-disabled={navigation.switching || undefined} disabled={busy || externalBusy || !navigation.next}>{element.kind !== "image" && "下一条"}<ChevronRight size={element.kind === "image" ? 40 : 17} /></button>
+    <button className="text-button" aria-label="下一条" title="下一条" onClick={navigation.switching ? undefined : navigation.next} aria-disabled={navigation.switching || undefined} disabled={busy || externalBusy || !navigation.next}>{element.kind !== "image" && <span>下一条</span>}<ChevronRight size={element.kind === "image" ? 40 : 17} /></button>
   </nav>;
   return <section className="wiki-detail is-immersive" data-kind={element?.kind} aria-label="内容详情">
     {/* Top glass bar: back + title on the left, secondary actions and the ··· menu on the right. */}
     <header className="wiki-detail-bar wiki-detail-sticky-navigation">
       <div className="wiki-detail-bar-start">
         <button data-gesture-back className="text-button button-sm wiki-back" onClick={onBack} disabled={busy}><ArrowLeft size={14} />返回</button>
-        {element && <div className="wiki-detail-header" inert={navigation?.switching || undefined}><span className="wiki-eyebrow">{elementKindLabels[element.kind]}</span><h1 title={topic?.title || elementLabel(element)}>{topic?.title || elementLabel(element)}</h1></div>}
+        {element && <div className="wiki-detail-header" inert={navigation?.switching || undefined}><span className="wiki-eyebrow">{elementKindLabels[element.kind]}</span><h1 title={heading}>{heading}</h1></div>}
       </div>
+      {element?.kind !== "image" && adjacentNavigation}
       <div className="wiki-detail-bar-end">
-        {element?.kind !== "image" && adjacentNavigation}
-        {headerActions && <div className="wiki-detail-nav-actions">{headerActions}</div>}
+        {headerActions && <div className="wiki-detail-nav-actions">{onAskSource && ['text', 'image'].includes(element?.kind)
+          ? <button className="wiki-ask-agent" aria-label={askLabel} title={askLabel} disabled={askingSource || busy || externalBusy} onClick={async () => {
+            setAskingSource(true);
+            try { await onAskSource(element); } catch (e) { setError(e.message); } finally { setAskingSource(false); }
+          }}><MessageCircle size={16} /><span>{askLabel}</span></button>
+          : headerActions}</div>}
         {element && <div className="wiki-actions wiki-detail-toolbar" inert={navigation?.switching || undefined}>{!readOnly && !element.record && <button onClick={() => setModal("edit")} disabled={busy || externalBusy}><Pencil size={15} />编辑</button>}
-        {!readOnly && onAddReference && element.kind !== "video" && <button disabled={busy || externalBusy} onClick={() => onAddReference(element)}><Plus size={15} />放进资料篮</button>}
-        {element.kind === "image" && <a className="button" href={apiUrl(`/api/elements/${id}/download`)} download><Download size={15} />保存原图</a>}
-        {element.kind === "video" && <a className="button" href={apiUrl(`/api/elements/${id}/download`)} download><Download size={15} />保存原视频</a>}
+        {!readOnly && onAddReference && element.kind !== "video" && <button aria-label="放进资料篮" title="放进资料篮" disabled={busy || externalBusy} onClick={() => onAddReference(element)}><ShoppingBasket size={16} /><span>放进资料篮</span></button>}
+        {['image', 'video'].includes(element.kind) && <a className="button" href={apiUrl(`/api/elements/${id}/download`)} download aria-label={element.kind === "image" ? "保存原图" : "保存原视频"} title={element.kind === "image" ? "保存原图" : "保存原视频"}><Download size={16} /><span>{element.kind === "image" ? "保存原图" : "保存原视频"}</span></a>}
         {!readOnly && <details className="library-menu wiki-detail-menu" onKeyDown={(event) => { if (event.key === "Escape" && event.currentTarget.open) { event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); } }}>
           <summary aria-label="更多内容操作" title="更多操作"><MoreHorizontal size={18} /></summary>
           <div className="menu-panel">
@@ -183,7 +191,7 @@ export default function ElementDetail({ id, contextId, markerId, videoPosition, 
             onLoad={() => { setImageReady(true); setImageFailed(false); }} onError={() => { setImageReady(true); setImageFailed(true); }} />{adjacentNavigation}</div>
             : element.kind === "video" ? <VideoDetailBlocks id={id} element={element} videoPlayer={videoPlayer} revision={revision} externalRevision={externalRevision} refresh={refresh} setSeekPosition={setSeekPosition} setVisualFrameRequest={setVisualFrameRequest} visualMatchesRef={visualMatches} seekPosition={seekPosition} markerId={markerId} onOpen={onOpen} setBusy={setBusy} externalBusy={externalBusy} readOnly={readOnly} /> : <div className="wiki-text-document">
               <div className="wiki-text-actions"><button className="text-button" onClick={copy}><Copy size={15} />复制文字</button></div>
-              {topic ? <LearningContent key={id} element={element} topic={topic} readOnly={readOnly} disabled={busy || externalBusy} onChanged={refresh} /> : element.body ? <pre>{element.body}</pre> : <p className="wiki-muted">{readOnly ? "暂无正文" : "可以关联图片或文字。"}</p>}
+              {topic ? <LearningContent key={id} element={element} topic={topic} readOnly={readOnly} disabled={busy || externalBusy} onChanged={refresh} /> : element.body ? <pre>{noteLead ? <><strong className="wiki-note-lead">{noteLead}</strong>{element.body.slice(noteLead.length)}</> : element.body}</pre> : <p className="wiki-muted">{readOnly ? "暂无正文" : "可以关联图片或文字。"}</p>}
               {!topic && element.kind === 'text' && !element.record && !element.localOnly && !readOnly && <LearningCapabilityAction key={`${id}:${element.updatedAt}`} element={element} disabled={busy || externalBusy} onChanged={refresh} />}
             </div>}
           <div inert={navigation?.switching || undefined}>

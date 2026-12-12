@@ -12,6 +12,8 @@ import { Tabs } from '../../ui/Tabs.jsx';
 import useWikiResource from '../../useWikiResource.js';
 import { attachmentError } from './workbenchAttachments.js';
 import { readMaterialPins, setMaterialPinned } from './workbenchMaterialPins.js';
+import WorkbenchPromptMixer from './WorkbenchPromptMixer.jsx';
+import WorkbenchPromptRefiner from './WorkbenchPromptRefiner.jsx';
 import './workbenchLibrary.css';
 
 const kinds = [{ value: 'image', label: '图片' }, { value: 'text', label: '文字' }, { value: 'album', label: '图集' }];
@@ -48,8 +50,12 @@ function FrequentMaterials({ spaceId, pins, remaining, attachedIds, disabled, on
   const pinCount = elements.filter(item => pins.includes(item.id)).length;
   const visibleCount = Math.max(4, pinCount + 1);
   return <div className="library-shortcuts" role="group" aria-label="最近常用">
-    <small title="优先显示固定素材和最近用过的素材">最近常用</small>
-    {(expanded ? elements : elements.slice(0, visibleCount)).map(item => {
+    <div className="library-shortcuts-heading">
+      <small title="优先显示固定素材和最近用过的素材">最近常用</small>
+      {elements.length > visibleCount && <button type="button" className="text-button" aria-expanded={expanded}
+        onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : `更多（${elements.length - visibleCount}）`}</button>}
+    </div>
+    <div className="library-shortcuts-items">{(expanded ? elements : elements.slice(0, visibleCount)).map(item => {
       const label = elementLabel(item), reason = unavailableReason(item, remaining, attachedIds);
       const pinned = pins.includes(item.id);
       return <button type="button" key={item.id} disabled={disabled || !!reason} title={reason || (pinned ? '已固定 · ' : '') + (item.body || label)}
@@ -58,9 +64,7 @@ function FrequentMaterials({ spaceId, pins, remaining, attachedIds, disabled, on
         {item.kind === 'image' ? <img alt="" src={thumbnail(item.id, spaceId)} /> : !pinned && <FileText size={14} />}
         <span>{label}</span>
       </button>;
-    })}
-    {elements.length > visibleCount && <button type="button" className="text-button" aria-expanded={expanded}
-      onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : `更多（${elements.length - visibleCount}）`}</button>}
+    })}</div>
   </div>;
 }
 
@@ -182,7 +186,7 @@ function LibraryPicker({ spaceId, remaining, attachedIds, pins, onPin, onApply, 
   </DialogFrame>;
 }
 
-export default function WorkbenchLibraryPicker({ spaceId, textarea, setText, remaining, attachedIds = [], onImages, disabled }) {
+export default function WorkbenchLibraryPicker({ spaceId, textarea, draft, setText, remaining, references, refinerModels, mixerMemory, previousPrompts, attachedIds = [], onImages, disabled }) {
   const [open, setOpen] = useState(false), selection = useRef(null);
   const [pins, setPins] = useState(() => readMaterialPins(spaceId));
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -228,9 +232,13 @@ export default function WorkbenchLibraryPicker({ spaceId, textarea, setText, rem
       <button type="button" className="workbench-library-trigger" title="从内容库选" aria-label="从内容库选" disabled={disabled || busy || !spaceId} onClick={() => {
         rememberSelection(); setError(''); setOpen(true);
       }}><BookOpen size={16} /><span>从内容库选</span></button>
-      <FrequentMaterials spaceId={spaceId} pins={pins} remaining={remaining} attachedIds={attachedIds} disabled={disabled || busy}
-        onUse={item => { rememberSelection(); apply([item]); }} />
+      <WorkbenchPromptMixer references={references} memory={mixerMemory} previousPrompts={previousPrompts} textarea={textarea} setText={setText} disabled={disabled || busy} />
+      <div className="prompt-refine-controls">
+        <WorkbenchPromptRefiner models={refinerModels} memory={mixerMemory} draft={draft} references={references} textarea={textarea} setText={setText} disabled={disabled || busy} />
+      </div>
     </div>
+    <FrequentMaterials spaceId={spaceId} pins={pins} remaining={remaining} attachedIds={attachedIds} disabled={disabled || busy}
+      onUse={item => { rememberSelection(); apply([item]); }} />
     {open ? <LibraryPicker spaceId={spaceId} remaining={remaining} attachedIds={attachedIds} pins={pins} onPin={pin} onApply={apply} disabled={disabled} busy={busy} error={error}
       onClose={() => { setOpen(false); setError(''); }} /> : error && <p className="library-picker-error" role="alert">{error}</p>}
   </>;

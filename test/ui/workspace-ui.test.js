@@ -41,6 +41,35 @@ async function setup(t) {
   return { page, app, create };
 }
 
+test("first paste opens the library editor, and mobile restores the last content category", options, async t => {
+  const { page, app } = await setup(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(app.url);
+  const add = page.getByRole('button', { name: '添加第一份资料' });
+  await add.evaluate(button => {
+    const data = new DataTransfer();
+    data.setData('text/plain', '第一段笔记');
+    button.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  });
+  const dialog = page.getByRole('dialog', { name: '添加内容' });
+  await dialog.getByText('第一段笔记', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  const detail = page.getByRole('region', { name: '内容详情' });
+  await detail.getByRole('heading', { name: '第一段笔记' }).waitFor();
+  await detail.getByRole('button', { name: '返回', exact: true }).click();
+  await page.getByRole('button', { name: '快速筛选：文字' }).click();
+  const card = page.getByRole('button', { name: '打开内容：第一段笔记' });
+  await card.waitFor();
+  assert.equal(await page.getByRole('navigation', { name: '页面', exact: true }).isVisible(), false);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.goto('about:blank');
+  await page.goto(app.url);
+  await page.getByRole('heading', { name: '文字', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#wiki');
+  await page.getByRole('button', { name: '打开内容：第一段笔记' }).waitFor();
+});
+
 async function openAgent(page) {
   const link = page.getByRole('link', { name: 'Agent 工作台', exact: true });
   // A late detail refresh may briefly guard navigation after the earlier read

@@ -88,6 +88,28 @@ test("idempotent submission adds incrementally; undo owns new bindings and remem
   assert.equal(submit(org, begin(org, source.id), proposal).actions[0].state, "rejected");
 });
 
+test("moving organized content preserves tag ownership, group relations and undo", (t) => {
+  const { db, wiki, org } = setup(t);
+  const target = wiki.spaces.create({ name: "项目" });
+  const source = note(wiki, "仪玄 雨夜", ["已有"]);
+  const related = note(wiki, "参考", ["分组"]);
+  const other = note(wiki, "留在原处", ["已有"]);
+  const existing = wiki.createText({ body: "已在项目里", tags: ["仪玄"], spaceId: target.id });
+  wiki.relateBatch({ sourceId: source.id, targetTags: ["分组"], name: "参考", direction: "symmetric" });
+  const result = submit(org, begin(org, source.id), output(source.id));
+  const move = { ids: [source.id, related.id], targetSpaceId: target.id };
+  const preview = wiki.spaces.previewMove(source.spaceId, move);
+  wiki.spaces.moveElements(source.spaceId, { ...move, previewToken: preview.token });
+  assert.equal(wiki.get(source.id).aiTags[0].name, "仪玄");
+  assert.deepEqual(wiki.tagRelationMembers(wiki.tagRelations(source.id).tagRelations[0].id, {}).elements.map(item => item.id), [related.id]);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM organization_rejections").get().n, 0);
+  assert.equal(org.undo(result.id).removed, 1);
+  assert.deepEqual(wiki.get(source.id).tags, ["已有"]);
+  assert.deepEqual(wiki.get(other.id).tags, ["已有"]);
+  assert.deepEqual(wiki.get(existing.id).tags, ["仪玄"]);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
 test("image similarity requires both images and preserves symmetric provenance, undo and rejection", (t) => {
   const { wiki, org } = setup(t);
   const images = ["source", "target"].map((name) => wiki.importImage({ tags: [] }, {

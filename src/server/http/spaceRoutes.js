@@ -17,10 +17,11 @@ export async function handleSpaceRoute(wiki, req, res, url) {
     if (method === "DELETE") { json(res, 200, wiki.deleteSpace(id)); return true; }
     throw httpError(405, "Method not allowed");
   }
-  if (route === "/api/elements/move") {
+  if (route === "/api/elements/move" || route === "/api/elements/move-preview") {
     if (method !== "POST") throw httpError(405, "Method not allowed");
     const current = resolveRequestSpaceId(wiki, req, url);
-    json(res, 200, wiki.moveElements(current, await readJson(req)));
+    const payload = await readJson(req);
+    json(res, 200, route.endsWith("move-preview") ? wiki.previewMove(current, payload) : wiki.moveElements(current, payload));
     return true;
   }
   return false;

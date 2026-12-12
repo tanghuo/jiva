@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, Settings, History } from "lucide-react";
+import { Bell, Settings, History, Keyboard } from "lucide-react";
 import useSessionNotifications, { resultLabel } from './features/agentWorkbench/useSessionNotifications.js';
-import SessionNotificationList from './SessionNotificationList.jsx';
+import SessionNotificationList, { usePendingTasks } from './SessionNotificationList.jsx';
 import { Toast } from './ui/Toast.jsx';
 import KeyboardShortcuts from "./KeyboardShortcuts.jsx";
 import { isEditableTarget, overlayOpen } from "./shortcuts.js";
@@ -42,6 +42,22 @@ const MagnetImports = lazy(() => import('./MagnetImports.jsx'));
 const AgentWorkbench = lazy(() => import('./features/agentWorkbench/AgentWorkbench.jsx'));
 const AionuiExperiment = lazy(() => import('./features/aionui/AionuiExperiment.jsx'));
 const CodeProjects = lazy(() => import('./features/codeProjects/CodeProjects.jsx'));
+const pageCookie = 'jivaLastPage';
+const savedPagePattern = /^#(?:wiki|workbench(?:\?session=\d+(?:&turn=\d+)?)?|workflow(?:\?run=\d+(?:&step=[^&]*&review=\d+(?:&index=\d+)?)?)?|imports(?:\?task=\d+)?|shares|code-projects|aionui)$/;
+function rememberPage() {
+  if (lanGuest) return;
+  const hash = location.hash || '#workbench';
+  const tab = history.state?.wikiTab;
+  if (!savedPagePattern.test(hash)) return;
+  try { document.cookie = `${pageCookie}=${encodeURIComponent(JSON.stringify({ hash, tab }))}; Path=/; Max-Age=31536000; SameSite=Strict`; } catch { /* Optional preference. */ }
+}
+if (!lanGuest && !location.hash) {
+  try {
+    const cookie = document.cookie.split('; ').find(value => value.startsWith(pageCookie + '='));
+    const saved = cookie && JSON.parse(decodeURIComponent(cookie.slice(pageCookie.length + 1)));
+    if (saved && savedPagePattern.test(saved.hash)) history.replaceState({ ...history.state, wikiTab: saved.tab }, '', saved.hash);
+  } catch { /* Start at the workbench if no usable page was saved. */ }
+}
 // Local launches open the workbench; explicit links and LAN access keep their destinations.
 const currentSection = () => {
   if ((window.location.hash || "").startsWith("#shares")) return "shares";
@@ -61,6 +77,13 @@ const currentSection = () => {
 export default function App() {
   const { stream: sessionStream, unread, recent } = useSessionNotifications(!lanGuest);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const pending = usePendingTasks(!lanGuest, notificationsOpen);
+  const pendingCount = pending.reviews.length + pending.imports.length;
+  function openNotificationPage(hash) {
+    setNotificationsOpen(false);
+    if (location.hash === '#' + hash) window.dispatchEvent(new Event('hashchange'));
+    else location.hash = hash;
+  }
   function openResult(result) {
     setNotificationsOpen(false);
     window.location.hash = `workbench?session=${result.sessionId}&turn=${result.turnId}`;
@@ -82,17 +105,25 @@ export default function App() {
     } catch { /* Storage may be disabled. */ }
   }, []);
   const [section, setSection] = useState(currentSection);
+  useEffect(() => {
+    rememberPage();
+    window.addEventListener('pagehide', rememberPage);
+    window.addEventListener('hashchange', rememberPage);
+    return () => { window.removeEventListener('pagehide', rememberPage); window.removeEventListener('hashchange', rememberPage); };
+  }, []);
   const [visited, setVisited] = useState(() => new Set([section]));
   const workspaceScroll = useRef({});
+  const previousSection = useRef(section);
   const wikiCurrentTab = useRef(wikiSections.some(tab => tab.key === history.state?.wikiTab) ? history.state.wikiTab : "all");
   const wikiTabChanged = useCallback((key) => {
     wikiCurrentTab.current = key;
     if (currentSection() === "wiki" && history.state?.wikiTab !== key) history.replaceState({ ...history.state, wikiTab: key }, "");
+    rememberPage();
   }, []);
   const [wikiTabRequest, setWikiTabRequest] = useState(null);
-  function chooseWikiTab(key) {
+  function chooseWikiTab(key, firstContent) {
     // The current scroll position belongs to the workspace hosting this sidebar.
-    setWikiTabRequest({ key, scroll: workspaceScroll.current.wiki || 0 });
+    setWikiTabRequest({ key, scroll: workspaceScroll.current.wiki || 0, firstContent });
     window.location.hash = "wiki";
   }
   const [wikiRevision, setWikiRevision] = useState(0), [openRequest, setOpenRequest] = useState(null);
@@ -116,7 +147,7 @@ export default function App() {
       finally { if (!cancelled) setSpacesLoaded(true); }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [wikiRevision]);
   useEffect(() => {
     if (!currentSpace) return;
     setActiveSpaceId(currentSpace.id);
@@ -171,10 +202,16 @@ export default function App() {
   const [organizationOpen, setOrganizationOpen] = useState(false), [organizationBusy, setOrganizationBusy] = useState(false);
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || "auto");
   useEffect(() => {
-    // Toolbar "…" menus are <details>; close an open one when the pointer goes elsewhere.
-    const close = (event) => { for (const menu of document.querySelectorAll("details.library-menu[open]")) if (!menu.contains(event.target)) menu.open = false; };
+    const close = (event) => {
+      // A modal returns focus to its opener when it closes.
+      if (event.target.closest?.('dialog[open]')) return;
+      for (const menu of document.querySelectorAll("details.library-menu[open], details.workspace-tools-more[open]")) {
+        if (!menu.contains(event.target)) menu.open = false;
+      }
+    };
     document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
+    document.addEventListener("focusin", close);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("focusin", close); };
   }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -230,6 +267,8 @@ export default function App() {
   useLayoutEffect(() => {
     // A requested category change restores its own position in WikiApp. The
     // previous workspace position may belong to a much longer category.
+    if (previousSection.current === section) return;
+    previousSection.current = section;
     if (section === "wiki" && wikiTabRequest && wikiTabRequest.key !== wikiCurrentTab.current) return;
     const frame = requestAnimationFrame(() => window.scrollTo(0, workspaceScroll.current[section] || 0));
     return () => cancelAnimationFrame(frame);
@@ -264,30 +303,37 @@ export default function App() {
   const referenceRequest = useRef(null);
   function addReference(element) {
     if (referenceStarting.current) return;
-    if (element.kind === "video") return;
+    if (!['image', 'text'].includes(element.kind)) return;
     setReferencesCollapsed(false); setReferenceError(""); referenceRequest.current = null;
-    if (references.some((entry) => entry.id === element.id)) return;
-    if (references.length >= 12) { setReferenceError("最多加入 12 份资料，请先移除部分内容。"); return; }
-    setReferences((current) => current.some((entry) => entry.id === element.id) ? current : [...current, element].slice(0, 12));
+    setReferences(current => {
+      if (current.some(entry => entry.id === element.id)) return current;
+      if (current.length >= 12) { setReferenceError("最多加入 12 份资料，请先移除部分内容。"); return current; }
+      if (element.kind === 'image') {
+        const images = current.filter(item => item.kind === 'image').length;
+        if (images >= 8) { setReferenceError("资料篮最多携带 8 张图片，可继续添加文字。"); return current; }
+        if (images + current.filter(item => !item.kind).length >= 8) { setReferenceError("请先读取已选资料，再添加图片。"); return current; }
+      }
+      return [...current, element];
+    });
   }
-  async function startReferenceChat() {
-    if (referenceStarting.current || uploading || referenceTray.unresolved || !references.length) return;
+  async function startReferenceChat(single = null) {
+    if (referenceStarting.current || uploading || (!single && (referenceTray.unresolved || !references.length))) return;
     referenceStarting.current = true; setReferenceBusy(true); setReferenceError("");
-    const elements = await referenceTray.validate();
+    const elements = single ? [single] : await referenceTray.validate();
     if (!elements?.length) { referenceStarting.current = false; setReferenceBusy(false); return; }
     try {
       const sourceIds = elements.map(element => element.id), signature = JSON.stringify(sourceIds);
       if (referenceRequest.current?.signature !== signature) referenceRequest.current = { signature, key: crypto.randomUUID() };
       const session = await request('/api/agent/wiki-template', { method: 'POST', body: JSON.stringify({ requestKey: referenceRequest.current.key, sourceIds }) });
       const ids = new Set(elements.map(element => element.id));
-      setReferences(current => current.filter(element => !ids.has(element.id)));
+      if (!single) setReferences(current => current.filter(element => !ids.has(element.id)));
       referenceRequest.current = null;
       setSourcePreview(null); window.location.hash = 'workbench?session=' + session.id;
-    } catch (error) { setReferenceError(error.message); }
+    } catch (error) { if (single) throw error; setReferenceError(error.message); }
     finally { referenceStarting.current = false; setReferenceBusy(false); }
   }
   function selectForAgent(element) { addReference(element); }
-  function askAgent() { window.location.hash = 'workbench'; }
+  function askAgent(element) { if (element?.id) return startReferenceChat(element); window.location.hash = 'workbench'; }
   function startImageDraft(element) {
     const query = new URLSearchParams({ referenceImage: element.id, spaceId: element.spaceId || currentSpaceId });
     setSourcePreview(null);
@@ -297,7 +343,10 @@ export default function App() {
     if (section === 'wiki') setOpenRequest({ id });
     else setSourcePreview(id);
   }
-  function browseSource(id, contextId) { setOpenRequest({ id, contextId }); setSourcePreview(null); workspaceScroll.current.wiki = 0; window.location.hash = "wiki"; }
+  function browseSource(id, contextId, spaceId) {
+    const destination = spaces.find(space => space.id === spaceId);
+    if (destination && destination.id !== currentSpaceId) selectSpace(destination);
+    setOpenRequest({ id, contextId }); setSourcePreview(null); workspaceScroll.current.wiki = 0; window.location.hash = "wiki"; }
   useEffect(() => {
     const open = (event) => {
       setSettingsSection(event.detail?.section || "general");
@@ -310,8 +359,8 @@ export default function App() {
   }, []);
   const workspaceNavigation = <>
       {!lanGuest && <button type="button" className="nav-item workspace-notifications" disabled={uploading} onClick={() => setNotificationsOpen(true)}
-        aria-label={unread.size ? `通知，${unread.size} 个未读会话` : '通知'}><Bell size={18} /><span>通知</span>
-        {unread.size > 0 && <b className="notification-count">{unread.size}</b>}
+        aria-label={pendingCount ? `通知，${pendingCount} 项待你处理，${unread.size} 个未读会话` : unread.size ? `通知，${unread.size} 个未读会话` : '通知'}><Bell size={18} /><span>通知</span>
+        {pendingCount + unread.size > 0 && <b className="notification-count">{pendingCount + unread.size}</b>}
       </button>}
       <div className="workspace-footer">
         {!lanGuest && <div className="workspace-settings-row">
@@ -320,7 +369,13 @@ export default function App() {
         </div>}
         <div className="workspace-footer-links">
 
-          {!lanGuest && <details className="workspace-tools-more">
+          {!lanGuest && <button type="button" className="text-button button-sm" title="键盘快捷键 (?)" onClick={() => setShortcutsOpen(true)}><Keyboard size={14} />快捷键</button>}
+          {!lanGuest && <details className="workspace-tools-more" onKeyDown={(event) => {
+            if (event.key === "Escape" && event.currentTarget.open) {
+              event.preventDefault(); event.stopPropagation();
+              event.currentTarget.open = false; event.currentTarget.querySelector("summary").focus();
+            }
+          }}>
             <summary>用量与整理</summary>
             <div className="workspace-tools-more-body">
               <button className="text-button button-sm" disabled={uploading} onClick={() => setOrganizationOpen(true)}><History size={14} />整理历史</button>
@@ -334,8 +389,8 @@ export default function App() {
   return <>
     <a className="skip-link" href="#main-content" onClick={(event) => {
       event.preventDefault();
-      const main = document.getElementById("main-content");
-      if (!main?.offsetParent) { document.querySelector(".workbench-composer textarea")?.focus(); return; }
+      const main = [...document.querySelectorAll(".app-workspace main")].find((node) => node.getClientRects().length);
+      if (!main) return;
       // Focusable only while targeted, so clicks inside the page never move focus to <main>.
       main.setAttribute("tabindex", "-1"); main.focus();
       main.addEventListener("blur", () => main.removeAttribute("tabindex"), { once: true });
@@ -351,16 +406,16 @@ export default function App() {
     {section === "shares" && <div className="wiki-shell"><WikiSidebar activeTab="shares" readOnly={lanGuest} onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><TemporaryShares local={!lanGuest} /></div>}
     {section === 'imports' && !lanGuest && <div className="wiki-shell"><WikiSidebar activeTab="imports" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="磁力导入"><Suspense fallback={<p role="status">正在打开导入任务…</p>}><MagnetImports spaces={spaces} currentSpaceId={currentSpaceId} onOpen={browseSource} onChanged={refreshWiki} /></Suspense></PageErrorBoundary></div>}
     {visited.has('workflow') && !lanGuest && <Activity mode={section === 'workflow' ? 'visible' : 'hidden'}><div className="wiki-shell"><WikiSidebar activeTab="workflow" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作流"><Suspense fallback={<p role="status">正在打开工作流…</p>}><WorkflowApp /></Suspense></PageErrorBoundary></div></Activity>}
-    {visited.has('workbench') && !lanGuest && <Activity mode={section === 'workbench' ? 'visible' : 'hidden'}><div className="wiki-shell workbench-shell"><WikiSidebar activeTab="workbench" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作台"><Suspense fallback={<p role="status">正在打开工作台…</p>}><AgentWorkbench spaceId={currentSpace?.id} onOpen={browseSource} sessionStream={sessionStream} unread={unread} /></Suspense></PageErrorBoundary></div></Activity>}
+    {visited.has('workbench') && !lanGuest && <Activity mode={section === 'workbench' ? 'visible' : 'hidden'}><div className="wiki-shell workbench-shell"><WikiSidebar activeTab="workbench" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="工作台"><Suspense fallback={<p role="status">正在打开工作台…</p>}><AgentWorkbench firstContent={spacesLoaded && spaces.length > 0 && spaces.every(space => space.elementCount === 0) ? input => chooseWikiTab('all', input) : null} spaces={spaces} onSaved={refreshWiki} spaceId={currentSpace?.id} onOpen={browseSource} sessionStream={sessionStream} unread={unread} /></Suspense></PageErrorBoundary></div></Activity>}
     {visited.has('aionui') && !lanGuest && <Activity mode={section === 'aionui' ? 'visible' : 'hidden'}><div className="wiki-shell aionui-experiment-shell"><WikiSidebar activeTab="aionui" onChooseTab={chooseWikiTab} {...spaceProps}>{workspaceNavigation}</WikiSidebar><PageErrorBoundary label="实验入口"><Suspense fallback={<p role="status">正在打开实验入口…</p>}><AionuiExperiment active={section === 'aionui'} occluded={settingsOpen || shortcutsOpen || usageOpen || organizationOpen || notificationsOpen || sourcePreview !== null} /></Suspense></PageErrorBoundary></div></Activity>}
     </div>
     </div>
-    {!lanGuest && section !== "workbench" && section !== 'aionui' && (references.length > 0 || referenceTray.error) && <ReferenceTray elements={references} collapsed={referencesCollapsed} onCollapse={setReferencesCollapsed} busy={referenceBusy || uploading} loading={referenceTray.loading} error={referenceTray.error || referenceError} onRetry={referenceTray.error ? referenceTray.retry : undefined} startDisabled={referenceTray.loading || referenceTray.unresolved || !references.length}
+    {!lanGuest && section !== "workbench" && section !== 'aionui' && (references.length > 0 || referenceTray.error) && <ReferenceTray elements={references} collapsed={referencesCollapsed} onCollapse={setReferencesCollapsed} busy={referenceBusy || uploading} loading={referenceTray.loading} error={referenceTray.error || referenceError} onRetry={referenceTray.error ? referenceTray.retry : undefined} startDisabled={referenceTray.loading || referenceTray.unresolved || !references.length || references.filter(item => item.kind === 'image').length > 8}
       onRemove={(id) => { setReferences((current) => current.filter((element) => element.id !== id)); setReferenceError(""); referenceRequest.current = null; }} onClear={() => { setReferences([]); setReferenceError(""); referenceRequest.current = null; }}
-      onOpen={openSource} onStart={startReferenceChat} />}
+      onOpen={openSource} onStart={() => startReferenceChat()} />}
     {sourcePreview !== null && <AgentSourcePreview onStartImage={startImageDraft} key={sourcePreview} id={sourcePreview} onClose={() => setSourcePreview(null)} onBrowse={browseSource} onReference={(element) => { selectForAgent(element); setSourcePreview(null); }} onAddReference={(element) => { addReference(element); setSourcePreview(null); }} />}
     <LiquidGlassController enabled={liquidGlass} atmosphere={atmosphere} />
-    {notificationsOpen && <SessionNotificationList unread={unread} onClose={() => setNotificationsOpen(false)} onOpen={openResult} />}
+    {notificationsOpen && <SessionNotificationList pending={pending} onNavigate={openNotificationPage} unread={unread} onClose={() => setNotificationsOpen(false)} onOpen={openResult} />}
     {recent && !notificationsOpen && (section !== 'workbench' || Number(new URLSearchParams(location.hash.split('?')[1]).get('session')) !== recent.sessionId) &&
       <div className="toast-region"><Toast icon={Bell} action={<button type="button" className="text-button" disabled={uploading} onClick={() => openResult(recent)}>查看结果</button>}>
         {resultLabel(recent)} · {recent.title}

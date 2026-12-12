@@ -8,13 +8,32 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   const method = req.method, p = url.pathname.slice('/api/agent'.length), body = () => readJson(req, { maxBytes: 3 * 1024 * 1024 });
   let match, result;
   if (p === '/status' && method === 'GET') result = service.status();
-  else if ((match = /^\/engines\/([\w-]+)\/models$/.exec(p)) && method === 'GET') result = await service.models(match[1]);
+  else if (p === '/engines/comfyui-qwen/parameters' && method === 'GET') result = await tasks.qwenParameters();
+  else if (p === '/prompt-pool' && method === 'GET') result = await service.promptPool();
+  else if (p === '/prompt-library' && method === 'GET') result = await service.promptLibrary(url.searchParams);
+  else if (p === '/prompt-library' && method === 'POST') result = await service.saveQuickPrompt(await readJson(req));
+  else if ((match = /^\/prompt-(pool|story|refine)$/.exec(p)) && method === 'POST') {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    const mode = match[1];
+    try {
+      const input = await readJson(req, { maxBytes: mode === 'pool' ? 65536 : 6 * 1024 * 1024 });
+      result = await service.generatePrompt(mode, input, controller.signal);
+    }
+    finally { res.off('close', cancel); }
+  }
+  else if ((match = /^\/engines\/([\w-]+)\/models$/.exec(p)) && method === 'GET') result = await service.models(match[1], url.searchParams.get('purpose') === 'prompt-refine');
   else if (p === '/engines/antigravity-acp/connect' && method === 'POST') result = await service.connectAntigravity();
   else if (p === '/storage-inspection' && method === 'GET') result = await tasks.inspectStorage();
   else if (p === '/settings' && method === 'PUT') result = await service.configure(await body());
   else if (p === '/workspaces' && method === 'GET') result = service.projects();
   else if (p === '/workspaces' && method === 'POST') result = await service.workspace(await body());
   else if (p === '/sessions' && method === 'GET') result = { sessions: service.list() };
+  else if (p === '/image-results' && method === 'GET') {
+    const before = url.searchParams.get('before');
+    result = tasks.imageResults(before === null ? null : Number(before));
+  }
   else if (p === '/sessions/search' && method === 'GET') result = service.searchSessions(url.searchParams.get('q') || '', Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER));
   else if (p === '/sessions/events' && method === 'GET') {
     let closed = false;
@@ -40,6 +59,7 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
     const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'];
     result = await service.createImageSession(hasBody ? await body() : {});
   }
+  else if ((match = /^\/sessions\/(\d+)\/wiki-sources\/(\d+)$/.exec(p)) && method === 'DELETE') result = service.removeWikiSource(Number(match[1]), Number(match[2]), (await body()).revision);
   else if (p === '/wiki-template' && method === 'POST') result = await service.wikiTemplate(await body());
   else if (p === '/learning-capability' && method === 'POST') result = await service.initializeLearning(await body());
   else if ((match = /^\/learning-capability\/(\d+)\/clarify$/.exec(p)) && method === 'POST') result = await service.clarifyLearning(Number(match[1]), await body());
@@ -53,6 +73,7 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if ((match = /^\/sessions\/(\d+)$/.exec(p)) && method === 'GET') result = service.detail(Number(match[1]));
   else if ((match = /^\/sessions\/(\d+)\/read$/.exec(p)) && method === 'PUT') result = service.markResultRead(Number(match[1]), (await body())?.seq);
   else if ((match = /^\/sessions\/(\d+)\/turns$/.exec(p)) && method === 'POST') result = service.submit(Number(match[1]), await body());
+  else if ((match = /^\/sessions\/(\d+)\/image-redraws$/.exec(p)) && method === 'POST') result = service.redrawImages(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)\/resume$/.exec(p)) && method === 'POST') result = await service.resume(Number(match[1]));
   else if ((match = /^\/sessions\/(\d+)\/policy$/.exec(p)) && method === 'PUT') result = await service.policy(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)\/draft$/.exec(p)) && method === 'PUT') result = service.saveDraft(Number(match[1]), await body());
@@ -87,12 +108,13 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if ((match = /^\/artifacts\/(\d+)\/video$/.exec(p)) && method === 'POST') {
     result = tasks.submitVideo(Number(match[1]), Number(url.searchParams.get('sessionId')), await body());
   }
-  else if ((match = /^\/artifacts\/(\d+)(\/content)?$/.exec(p)) && method === 'GET') {
+  else if ((match = /^\/artifacts\/(\d+)(\/content|\/thumbnail)?$/.exec(p)) && method === 'GET') {
     const sessionId = Number(url.searchParams.get('sessionId'));
-    if (!match[2]) result = tasks.artifact(Number(match[1]), sessionId);
+    const artifact = tasks.artifact(Number(match[1]), sessionId);
+    if (!match[2]) result = artifact;
     else {
-      const artifact = tasks.artifact(Number(match[1]), sessionId);
-      if (artifact.type === 'video') await serveVideo(req, res, await tasks.openVideo(artifact));
+      if (match[2] === '/thumbnail') text(res, 200, await tasks.imageThumbnail(artifact), 'image/webp');
+      else if (artifact.type === 'video') await serveVideo(req, res, await tasks.openVideo(artifact));
       else {
         const value = await tasks.content(artifact.id, sessionId);
         res.setHeader('x-content-type-options', 'nosniff');
@@ -102,7 +124,8 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
       return true;
     }
   }
-  else if ((match = /^\/artifacts\/(\d+)\/wiki$/.exec(p)) && method === 'POST') result = await tasks.saveToWiki(Number(match[1]), Number(url.searchParams.get('sessionId')));
+  else if ((match = /^\/artifacts\/(\d+)\/wiki$/.exec(p)) && method === 'POST') result = await tasks.saveToWiki(Number(match[1]), Number(url.searchParams.get('sessionId')), url.searchParams.get('spaceId'));
+  else if ((match = /^\/turns\/(\d+)\/wiki$/.exec(p)) && method === 'POST') result = tasks.saveReply(Number(match[1]), Number(url.searchParams.get('sessionId')), url.searchParams.get('spaceId'));
   else if ((match = /^\/turns\/(\d+)\/cancel$/.exec(p)) && method === 'POST') result = await service.cancel(Number(match[1]));
   else if ((match = /^\/turns\/(\d+)\/changes$/.exec(p)) && method === 'GET') result = await service.changes(Number(match[1]));
   else if ((match = /^\/turns\/(\d+)\/changes\/undo$/.exec(p)) && method === 'POST') result = await service.undoChanges(Number(match[1]), await body());

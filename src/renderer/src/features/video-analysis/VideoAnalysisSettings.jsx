@@ -36,7 +36,8 @@ export default function VideoAnalysisSettings({ onBusyChange, onDirtyChange, onC
       if (!mounted.current) return;
       setStatus(next);
       setMessage(method === "PUT" ? "视频与画面检索配置已保存。" : path.endsWith("/rebuild") ? "视觉索引任务已提交，后台会继续处理。" : path.endsWith("/status") ? "视觉索引状态已刷新。" : result.diagnostic || "依赖检测完成，请查看下方状态。");
-    } catch (failure) { if (mounted.current) setError(failure.message); }
+      return true;
+    } catch (failure) { if (mounted.current) setError(failure.message); return false; }
     finally { locked.current = false; if (mounted.current) setBusy(false); }
   }
   function field(key, value) { setConfig((current) => ({ ...current, [key]: value })); }

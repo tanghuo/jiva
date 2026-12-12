@@ -111,4 +111,11 @@ test("trash cards distinguish same-name images with loaded previews and visible 
   await page.locator(`[data-element-id="${images[0].id}"]`).getByRole("button", { name: "恢复内容", exact: true }).click();
   await page.getByText("1 条内容", { exact: true }).waitFor();
   assert.deepEqual((await api("elements?scope=trash")).elements.map((element) => element.id), [images[1].id]);
+  await page.getByLabel("更多操作", { exact: true }).click();
+  await page.getByRole("button", { name: "批量管理", exact: true }).click();
+  await page.getByRole("button", { name: "全选已加载内容" }).click();
+  await page.getByRole("button", { name: "恢复选中项" }).click();
+  await page.getByRole("heading", { name: "回收站是空的" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "已选 0 项" }).waitFor();
+  assert.equal((await api("elements?scope=trash")).elements.length, 0);
 });

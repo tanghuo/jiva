@@ -60,7 +60,7 @@ export function spaceUpdateInput(payload = {}) {
 
 export function spaceMoveInput(payload = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw elementError("无效的搬家请求");
-  if (Object.keys(payload).some((key) => !["ids", "targetSpaceId"].includes(key))) throw elementError("无效的搬家请求");
+  if (Object.keys(payload).some((key) => !["ids", "targetSpaceId", "previewToken"].includes(key))) throw elementError("无效的搬家请求");
   if (!Array.isArray(payload.ids) || !payload.ids.length || payload.ids.length > 500) {
     throw elementError("请选择 1–500 条内容搬家");
   }

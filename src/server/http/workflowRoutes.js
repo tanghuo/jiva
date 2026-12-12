@@ -17,6 +17,7 @@ export async function handleWorkflowRoute(workflow, req, res, url, access) {
     res.setHeader('cache-control', 'no-store'); res.setHeader('x-content-type-options', 'nosniff');
     text(res, 200, result.bytes, result.contentType); return true;
   }
+  else if (p === '/api/workflow-runs/pending-reviews' && method === 'GET') result = workflow.pendingReviews();
   else if (p === '/api/workflow-node-types' && method === 'GET') result = workflow.catalog();
   else if ((match = /^\/api\/workflows\/adapters\/([a-z0-9_-]+)\/([a-z0-9_-]+)$/.exec(p)) && ['GET', 'POST'].includes(method)) result = await workflow.adapterConfiguration(match[1], match[2], method === 'POST' ? await body() : undefined, method);
   else if ((match = workflow.adapterConfigurationRoute(p))) result = await workflow.adapterConfiguration(match.adapter, match.operation, method === 'POST' ? await body() : undefined, method);
@@ -28,7 +29,7 @@ export async function handleWorkflowRoute(workflow, req, res, url, access) {
   else if ((match = /^\/api\/workflows\/(\d+)\/runs$/.exec(p)) && method === 'POST') result = await workflow.createRun(match[1], await body());
   else if ((match = /^\/api\/workflow-runs\/(\d+)$/.exec(p)) && method === 'GET') result = workflow.run(match[1], { after: Number(url.searchParams.get('after') || 0), limit: Number(url.searchParams.get('limit') || 100) });
   else if ((match = /^\/api\/workflow-runs\/(\d+)\/events$/.exec(p)) && method === 'GET') result = workflow.events(match[1], Number(url.searchParams.get('after') || 0));
-  else if ((match = /^\/api\/workflow-runs\/(\d+)\/batches\/(\d+)$/.exec(p)) && method === 'GET') result = workflow.batch(match[1], match[2], Number(url.searchParams.get('offset') || 0));
+  else if ((match = /^\/api\/workflow-runs\/(\d+)\/batches\/(\d+)$/.exec(p)) && method === 'GET') result = workflow.batch(match[1], match[2], Number(url.searchParams.get('offset') || 0), url.searchParams.get('filter') || 'all');
   else if ((match = /^\/api\/workflow-runs\/(\d+)\/actions$/.exec(p)) && method === 'POST') result = workflow.control(match[1], await body());
   else if ((match = /^\/api\/workflow-runs\/(\d+)\/nodes\/(\d+)\/actions$/.exec(p)) && method === 'POST') result = await workflow.nodeAction(match[1], match[2], await body());
   else if ((match = /^\/api\/workflow-runs\/(\d+)\/reviews$/.exec(p)) && method === 'POST') result = workflow.batchReview(match[1], await body());

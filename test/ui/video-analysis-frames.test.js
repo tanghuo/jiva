@@ -16,6 +16,15 @@ import { defaultOrganizationConfig } from "../../src/shared/domain/organization.
 
 const exec = promisify(execFile);
 const commands = { ffmpeg: process.env.FFMPEG_PATH || "ffmpeg", ffprobe: process.env.FFPROBE_PATH || "ffprobe" };
+async function fixtureSyncOptions() {
+  try {
+    await exec(commands.ffmpeg, ["-fps_mode", "passthrough", "-version"], { windowsHide: true, timeout: 10000 });
+    return ["-fps_mode", "passthrough"];
+  } catch (error) {
+    if (/Unrecognized option 'fps_mode'/.test(error.stderr)) return ["-vsync", "0"];
+    throw error;
+  }
+}
 async function temporary(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "wiki-video-frames-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -62,7 +71,7 @@ test("real FFmpeg samples cuts, VFR presentation times, resumes and respects res
   // Deliberately uneven PTS, a nonzero container origin, and a brief bright shot.
   await exec(commands.ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=6",
     "-vf", "select='not(mod(n,3))+eq(n,11)+eq(n,12)',drawbox=color=white:t=fill:enable='between(t,1.1,1.2)',setpts=PTS+5/TB",
-    "-fps_mode", "passthrough", "-c:v", "ffv1", inputPath], { windowsHide: true, timeout: 30000 });
+    ...await fixtureSyncOptions(), "-c:v", "ffv1", inputPath], { windowsHide: true, timeout: 30000 });
   const options = { ...commands, inputPath, outputDir: path.join(directory, "full"), frameIntervalMs: 2000, maxFrames: 100, timeoutMs: 30000 };
   const full = await extractVideoFrames(options);
   assert.equal(full.complete, true);
@@ -96,11 +105,11 @@ test("extracted MP4 and WebM timestamps seek to the same pixels in an HTML video
   if (!browserPath) { t.skip("Chromium unavailable for HTML media clock validation"); return; }
   const directory = await temporary(t), browser = await chromium.launch({ executablePath: browserPath, headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage(), syncOptions = await fixtureSyncOptions();
   for (const extension of ["mp4", "webm"]) {
     const inputPath = path.join(directory, `offset.${extension}`);
     await exec(commands.ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:size=160x90:rate=10:duration=6",
-      "-vf", "drawbox=color=white:t=fill:enable='between(t,1,2)',setpts=PTS+5/TB", "-fps_mode", "passthrough",
+      "-vf", "drawbox=color=white:t=fill:enable='between(t,1,2)',setpts=PTS+5/TB", ...syncOptions,
       "-c:v", extension === "mp4" ? "libx264" : "libvpx-vp9", ...(extension === "mp4" ? ["-use_editlist", "0"] : []), inputPath], { windowsHide: true, timeout: 30000 });
     const result = await extractVideoFrames({ ...commands, inputPath, outputDir: path.join(directory, extension), timeoutMs: 30000 });
     assert.ok(result.timeOriginMs > 0, `${extension} fixture has a positive presentation start`);

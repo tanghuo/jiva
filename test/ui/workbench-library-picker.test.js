@@ -10,6 +10,47 @@ import { stubWorkbenchModels } from '../helpers/workbenchModels.js';
 import { writePoseSource } from '../helpers/referenceCollections.js';
 
 const executablePath = resolveBrowserPath();
+test('right-clicking an image prompt saves the selection or full text in the active library space', { timeout: 25000, skip: !executablePath }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-save-prompt-'));
+  const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).png().toBuffer();
+  const app = await createServer({ port: 0, dataDir: root, workbenchImageExecutor: { async generate(_input, { onDispatch }) {
+    onDispatch({ sessionId: 'save-prompt' }); return { bytes };
+  } } });
+  let browser;
+  t.after(async () => { await browser?.close(); await app.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const space = await (await fetch(new URL('/api/spaces', app.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '画室' }) })).json();
+  browser = await chromium.launch({ executablePath, headless: true });
+  const page = await browser.newPage();
+  await page.context().addCookies([{ name: 'jivaSpaceId', value: String(space.id), url: app.url }]);
+  await stubWorkbenchModels(page);
+  await page.goto(app.url + '#workbench');
+  await page.getByRole('button', { name: '新建生图对话' }).click();
+  await page.getByRole('button', { name: 'Grok Build', exact: true }).click();
+  const prompt = '画一片树林\n光线柔和，树影清晰。';
+  await page.getByLabel('任务内容').fill(prompt);
+  await page.getByRole('button', { name: '生成图片', exact: true }).click();
+  await page.getByRole('button', { name: '查看生成图片' }).waitFor();
+  const message = page.locator('.workbench-message.user p');
+  const save = page.getByRole('menuitem', { name: '存进内容库' });
+  const notice = page.getByText('已存进内容库', { exact: true });
+  await message.click({ button: 'right' });
+  await save.click();
+  await notice.waitFor();
+  await page.getByRole('button', { name: '关闭提示', exact: true }).click();
+  const point = await message.evaluate(node => {
+    const range = document.createRange(), start = node.textContent.indexOf('光线柔和');
+    range.setStart(node.firstChild, start); range.setEnd(node.firstChild, start + 4);
+    window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  });
+  await page.mouse.click(point.x, point.y, { button: 'right' });
+  await save.click();
+  await notice.waitFor();
+  const library = await (await fetch(new URL(`/api/elements?kind=text&spaceId=${space.id}`, app.url))).json();
+  assert.deepEqual(library.elements.map(item => item.body).sort(), ['光线柔和', prompt].sort());
+});
+
 test('image sessions select library text and the filtered album view, then append to an existing draft', { timeout: 45000, skip: !executablePath }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-image-picker-'));
   const source = path.join(root, 'source'), turns = [];
@@ -182,7 +223,22 @@ test('recent materials surface after one use, and an unused prompt can be pinned
   assert.equal(await pinned.count(), 0);
   await shortcuts.getByRole('button', { name: /^更多/ }).click();
   await shortcuts.getByRole('button', { name: `使用：${older[0].body}` }).waitFor();
+  const launcher = page.locator('.workbench-launcher');
+  for (const width of [1920, 1024, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const form = await launcher.boundingBox(), materials = await shortcuts.boundingBox();
+    if (width === 1920) {
+      assert.ok(materials.x >= form.x + form.width, 'wide workspace has a separate material column');
+    } else {
+      assert.ok(materials.y >= form.y + form.height && Math.abs(materials.width - form.width) <= 1,
+        'materials use the full width below the composer');
+    }
+    assert.ok(materials.x >= 0 && materials.x + materials.width <= width + 1);
+    assert.equal(await shortcuts.locator('.library-shortcuts-items').evaluate(node =>
+      node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1), true);
+  }
   await shortcuts.getByRole('button', { name: '收起' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
   await openText();
   await picker.getByRole('button', { name: /^固定到常用：角色四视图/ }).click();
   await picker.getByRole('button', { name: '关闭素材选择' }).click();
@@ -190,7 +246,7 @@ test('recent materials surface after one use, and an unused prompt can be pinned
   await page.reload();
   if (!await fromLibrary.isVisible()) await page.getByRole('button', { name: '新建生图对话' }).click();
   await pinned.waitFor();
-  assert.equal(await shortcuts.getByRole('button').first().getAttribute('aria-label'), await pinned.getAttribute('aria-label'));
+  assert.equal(await shortcuts.getByRole('button', { name: /^使用：/ }).first().getAttribute('aria-label'), await pinned.getAttribute('aria-label'));
   await latest.waitFor();
   await openText();
   await picker.getByRole('button', { name: /^取消固定：角色四视图/ }).click();

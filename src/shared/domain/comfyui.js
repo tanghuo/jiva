@@ -5,6 +5,14 @@ export const maxComfyOutputImages = 16;
 
 export const maxComfyWorkflowBytes = 512 * 1024;
 
+export function isOptionalComfyReference(node) {
+  return node?.class_type === 'Qwen21OptionalReferenceImage' && typeof node.inputs?.enabled === 'boolean';
+}
+
+export function isComfyReferenceNode(node) {
+  return (node?.class_type === 'LoadImage' || isOptionalComfyReference(node)) && typeof node.inputs?.image === 'string';
+}
+
 export function defaultComfyuiConfig() {
   return { baseUrl: "http://127.0.0.1:8188", workflowName: "", workflow: null, prompt: null, outputNodeId: "" };
 }
@@ -64,7 +72,7 @@ export function comfyuiConfig(value = defaultComfyuiConfig()) {
     if (!Array.isArray(value.imageInputs) || value.imageInputs.length > maxComfyReferenceImages) throw elementError('参考图映射最多 8 项');
     const used = new Set();
     imageInputs = value.imageInputs.map((entry, index) => {
-      if (!entry || Object.keys(entry).some((key) => !['nodeId', 'input'].includes(key)) || typeof entry.nodeId !== 'string' || entry.input !== 'image' || workflow?.[entry.nodeId]?.class_type !== 'LoadImage' || typeof workflow[entry.nodeId].inputs.image !== 'string' || used.has(entry.nodeId)) throw elementError(`请选择第 ${index + 1} 张参考图对应的独立 LoadImage 图片入口`);
+      if (!entry || Object.keys(entry).some((key) => !['nodeId', 'input'].includes(key)) || typeof entry.nodeId !== 'string' || entry.input !== 'image' || !isComfyReferenceNode(workflow?.[entry.nodeId]) || used.has(entry.nodeId)) throw elementError(`请选择第 ${index + 1} 张参考图对应的独立图片入口`);
       if (prompt?.nodeId === entry.nodeId && prompt.input === entry.input) throw elementError('提示词字段不能与参考图入口重叠');
       used.add(entry.nodeId); return { nodeId: entry.nodeId, input: 'image' };
     });

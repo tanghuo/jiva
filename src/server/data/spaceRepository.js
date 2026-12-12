@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { elementError } from "../../shared/domain/elements.js";
 import { DEFAULT_SPACE_COLOR, DEFAULT_SPACE_NAME, spaceCreateInput, spaceMoveInput, spaceUpdateInput } from "../../shared/domain/spaces.js";
 
@@ -25,12 +26,54 @@ function seedPromptAliases(db, spaceId) {
     SELECT id,? FROM tags WHERE space_id=? AND normalized_name IN('prompt','prompts') AND id!=?`).run(promptId, spaceId, promptId);
 }
 
-/** Ensure a tag with the same display/normalized name exists in targetSpaceId; return its id. */
-function ensureTagInSpace(db, tagRow, targetSpaceId) {
-  const existing = db.prepare("SELECT id FROM tags WHERE space_id=? AND normalized_name=?").get(targetSpaceId, tagRow.normalized_name);
-  if (existing) return existing.id;
-  const result = db.prepare("INSERT INTO tags(name,normalized_name,space_id) VALUES(?,?,?)").run(tagRow.name, tagRow.normalized_name, targetSpaceId);
-  return Number(result.lastInsertRowid);
+function moveTags(db, moved, targetId) {
+  db.prepare(`WITH moved(id) AS (SELECT value FROM json_each(?)), used(id) AS (
+      SELECT tag_id FROM element_tags WHERE element_id IN moved
+      UNION SELECT mt.tag_id FROM video_marker_tags mt JOIN video_markers m ON m.id=mt.marker_id WHERE m.video_id IN moved
+      UNION SELECT tag_id FROM tag_relations WHERE source_id IN moved
+    )
+    INSERT INTO tags(space_id,name,normalized_name)
+    SELECT ?,t.name,t.normalized_name FROM used JOIN tags t ON t.id=used.id
+    WHERE NOT EXISTS(SELECT 1 FROM tags dest WHERE dest.space_id=? AND dest.normalized_name=t.normalized_name)
+    ORDER BY t.id`).run(moved, targetId, targetId);
+
+  // Bindings reference (element_id, tag_id). Create the destination pair before
+  // retargeting the binding so removing the old pair cannot reject an AI tag.
+  db.prepare(`INSERT INTO element_tags(element_id,tag_id)
+    SELECT et.element_id,dest.id FROM element_tags et JOIN tags src ON src.id=et.tag_id
+    JOIN tags dest ON dest.normalized_name=src.normalized_name AND dest.space_id=?
+    WHERE et.element_id IN (SELECT value FROM json_each(?))
+    ON CONFLICT(element_id,tag_id) DO NOTHING`).run(targetId, moved);
+  const destinationTag = `SELECT dest.id FROM tags src JOIN tags dest
+    ON dest.normalized_name=src.normalized_name AND dest.space_id=? WHERE src.id=tag_id`;
+  db.prepare(`UPDATE organization_bindings SET tag_id=(${destinationTag})
+    WHERE element_id IN (SELECT value FROM json_each(?)) AND tag_id IS NOT NULL`).run(targetId, moved);
+  db.prepare(`DELETE FROM element_tags WHERE element_id IN (SELECT value FROM json_each(?))
+    AND EXISTS(SELECT 1 FROM tags WHERE id=tag_id AND space_id<>?)`).run(moved, targetId);
+  db.prepare(`UPDATE video_marker_tags SET tag_id=(${destinationTag})
+    WHERE marker_id IN (SELECT id FROM video_markers WHERE video_id IN (SELECT value FROM json_each(?)))`).run(targetId, moved);
+  db.prepare(`UPDATE tag_relations SET tag_id=(${destinationTag})
+    WHERE source_id IN (SELECT value FROM json_each(?))`).run(targetId, moved);
+}
+
+function detachRelations(db, affected, now) {
+  const directIds = affected.filter(edge => typeof edge.id === 'number').map(edge => edge.id);
+  if (directIds.length) {
+    const ids = JSON.stringify(directIds);
+    // Detach ownership first. A space move is not a rejection of an AI suggestion.
+    db.prepare("DELETE FROM organization_bindings WHERE relation_id IN (SELECT value FROM json_each(?))").run(ids);
+    const { changes } = db.prepare("DELETE FROM element_relations WHERE id IN (SELECT value FROM json_each(?))").run(ids);
+    if (changes !== directIds.length) throw elementError("关联已变化，请重新查看移动预览", 409);
+  }
+  const links = affected.filter(edge => edge.markerId != null);
+  if (links.length) {
+    const pairs = JSON.stringify(links.map(edge => [edge.markerId, edge.linkedId]));
+    const { changes } = db.prepare(`DELETE FROM video_marker_links WHERE (marker_id,target_id) IN
+      (SELECT value->>0,value->>1 FROM json_each(?))`).run(pairs);
+    if (changes !== links.length) throw elementError("视频标注关联已变化，请重新查看移动预览", 409);
+    db.prepare(`UPDATE video_markers SET revision=revision+1, updated_at=?
+      WHERE id IN (SELECT value->>0 FROM json_each(?))`).run(now, pairs);
+  }
 }
 
 export function createSpaceRepository(db) {
@@ -60,7 +103,49 @@ export function createSpaceRepository(db) {
     return row.id;
   }
 
+  function movePlan(fromSpaceId, payload) {
+    const { ids, targetSpaceId } = spaceMoveInput(payload);
+    const sourceId = resolveSpaceId(fromSpaceId), targetId = resolveSpaceId(targetSpaceId);
+    if (sourceId === targetId) throw elementError("内容已在目标空间", 400);
+    const encoded = JSON.stringify(ids);
+    const count = db.prepare(`SELECT count(*) AS n FROM elements WHERE id IN(SELECT value FROM json_each(?))
+      AND space_id=? AND deleted_at IS NULL AND kind IN(1,2,5,6)`).get(encoded, sourceId).n;
+    if (count !== ids.length) throw elementError("部分内容不存在、已删除或不在当前空间", 409);
+    const detached = db.prepare(`SELECT 1 FROM album_items WHERE image_id IN(SELECT value FROM json_each(?))
+      AND album_id NOT IN(SELECT value FROM json_each(?)) LIMIT 1`).get(encoded, encoded);
+    if (detached) throw elementError('图集成员请通过图集整体移动', 409);
+    const members = db.prepare('SELECT image_id FROM album_items WHERE album_id IN(SELECT value FROM json_each(?))').all(encoded);
+    const moveIds = [...new Set([...ids, ...members.map(item => item.image_id)])].sort((a, b) => a - b);
+    const encodedAll = JSON.stringify(moveIds);
+    const affected = db.prepare(`WITH moved AS (SELECT value AS id FROM json_each(?)), edges AS (
+      SELECT id,source_id,target_id,name,NULL AS marker_id FROM element_relations
+      UNION ALL SELECT id,source_id,target_id,name,NULL FROM resolved_element_relations WHERE tag_relation_id IS NOT NULL
+      UNION ALL SELECT 'marker:'||l.marker_id||':'||l.target_id,m.video_id,l.target_id,'视频标注',l.marker_id
+        FROM video_marker_links l JOIN video_markers m ON m.id=l.marker_id
+    ), crossing AS (
+      SELECT id,name,source_id AS inside,target_id AS outside,marker_id,target_id FROM edges WHERE source_id IN moved AND target_id NOT IN moved
+      UNION ALL SELECT id,name,target_id,source_id,marker_id,target_id FROM edges WHERE target_id IN moved AND source_id NOT IN moved
+    )
+    SELECT c.id,c.name,c.inside,c.outside,coalesce(ai.album_id,e.id) AS includeId,
+      c.marker_id AS markerId,CASE WHEN c.marker_id IS NOT NULL THEN c.target_id END AS linkedId,
+      coalesce(insideAlbum.title,nullif(substr(m.body,1,80),''),mi.original_name,mv.original_name,'内容 #'||m.id) AS insideLabel,
+      coalesce(am.title,nullif(substr(e.body,1,80),''),i.original_name,v.original_name,'内容 #'||e.id) AS label,
+      e.deleted_at AS deletedAt
+    FROM crossing c JOIN elements e ON e.id=c.outside JOIN elements m ON m.id=c.inside
+    LEFT JOIN album_meta insideAlbum ON insideAlbum.element_id=m.id LEFT JOIN element_images mi ON mi.element_id=m.id
+    LEFT JOIN element_videos mv ON mv.element_id=m.id
+    LEFT JOIN album_items ai ON ai.image_id=e.id LEFT JOIN album_meta am ON am.element_id=coalesce(ai.album_id,e.id)
+    LEFT JOIN element_images i ON i.element_id=e.id LEFT JOIN element_videos v ON v.element_id=e.id
+    WHERE e.space_id=? ORDER BY c.id,c.inside,c.outside`).all(encodedAll, sourceId);
+    const token = createHash('sha256').update(JSON.stringify([sourceId, targetId, moveIds, affected])).digest('hex');
+    return { ids, targetId, encodedAll, moveCount: moveIds.length, affected, token };
+  }
+
   return {
+    previewMove(sourceId, payload) {
+      const { affected, token } = movePlan(sourceId, payload);
+      return { affected: affected.map(({ markerId, linkedId, ...edge }) => edge), token };
+    },
     list() {
       return db.prepare(`SELECT s.*,
         (SELECT count(*) FROM elements e WHERE e.space_id=s.id AND e.deleted_at IS NULL AND e.kind IN(1,2,5,6)) AS element_count
@@ -104,97 +189,23 @@ export function createSpaceRepository(db) {
       });
     },
     moveElements(fromSpaceId, payload) {
-      const { ids, targetSpaceId } = spaceMoveInput(payload);
       return transaction(() => {
-        const sourceId = resolveSpaceId(fromSpaceId);
-        const targetId = resolveSpaceId(targetSpaceId);
-        if (sourceId === targetId) throw elementError("内容已在目标空间", 400);
-        get(sourceId); get(targetId);
-        const encoded = JSON.stringify(ids);
-        const rows = db.prepare(`SELECT id FROM elements WHERE id IN(SELECT value FROM json_each(?)) AND space_id=? AND deleted_at IS NULL AND kind IN(1,2,5,6)`)
-          .all(encoded, sourceId);
-        if (rows.length !== ids.length) throw elementError("部分内容不存在、已删除或不在当前空间", 409);
+        const { ids, targetId, encodedAll, moveCount, affected, token } = movePlan(fromSpaceId, payload);
+        if (payload.previewToken !== undefined && payload.previewToken !== token) throw elementError('关联已变化，请重新查看移动预览', 409);
 
-        // Album members follow the album in the same move transaction.
-        let moveIds = ids;
-        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_items'").get()) {
-          const detached = db.prepare(`SELECT 1 FROM album_items WHERE image_id IN(SELECT value FROM json_each(?))
-            AND album_id NOT IN(SELECT value FROM json_each(?)) LIMIT 1`).get(encoded, encoded);
-          if (detached) throw elementError('图集成员请通过图集整体移动', 409);
-          const members = db.prepare(`SELECT image_id AS id FROM album_items WHERE album_id IN(SELECT value FROM json_each(?))`).all(encoded).map((r) => r.id);
-          moveIds = [...new Set([...ids, ...members])];
-        }
-        const moveEncoded = JSON.stringify(moveIds);
-        const encodedAll = moveEncoded;
-
-        // Remap tags used by these elements (and their video markers) into the target space.
-        const tagIds = db.prepare(`SELECT DISTINCT tag_id AS id FROM element_tags WHERE element_id IN(SELECT value FROM json_each(?))
-          UNION SELECT DISTINCT mt.tag_id FROM video_marker_tags mt JOIN video_markers m ON m.id=mt.marker_id
-            WHERE m.video_id IN(SELECT value FROM json_each(?))
-          UNION SELECT DISTINCT tag_id FROM tag_relations WHERE source_id IN(SELECT value FROM json_each(?))
-          UNION SELECT DISTINCT b.tag_id FROM organization_bindings b WHERE b.element_id IN(SELECT value FROM json_each(?)) AND b.tag_id IS NOT NULL`)
-          .all(encodedAll, encodedAll, encodedAll, encodedAll);
-        const tagMap = new Map();
-        for (const { id: tagId } of tagIds) {
-          const tag = db.prepare("SELECT id,name,normalized_name,space_id FROM tags WHERE id=?").get(tagId);
-          if (!tag) continue;
-          tagMap.set(tagId, ensureTagInSpace(db, tag, targetId));
-        }
-        for (const [from, to] of tagMap) {
-          if (from === to) continue;
-          db.prepare(`UPDATE element_tags SET tag_id=? WHERE element_id IN(SELECT value FROM json_each(?)) AND tag_id=?
-            AND NOT EXISTS(SELECT 1 FROM element_tags et WHERE et.element_id=element_tags.element_id AND et.tag_id=?)`)
-            .run(to, encodedAll, from, to);
-          db.prepare("DELETE FROM element_tags WHERE element_id IN(SELECT value FROM json_each(?)) AND tag_id=?").run(encodedAll, from);
-          if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_marker_tags'").get()) {
-            db.prepare(`UPDATE video_marker_tags SET tag_id=? WHERE marker_id IN(
-              SELECT id FROM video_markers WHERE video_id IN(SELECT value FROM json_each(?))) AND tag_id=?
-              AND NOT EXISTS(SELECT 1 FROM video_marker_tags x WHERE x.marker_id=video_marker_tags.marker_id AND x.tag_id=?)`)
-              .run(to, encodedAll, from, to);
-            db.prepare(`DELETE FROM video_marker_tags WHERE marker_id IN(
-              SELECT id FROM video_markers WHERE video_id IN(SELECT value FROM json_each(?))) AND tag_id=?`).run(encodedAll, from);
-          }
-          db.prepare(`UPDATE tag_relations SET tag_id=? WHERE source_id IN(SELECT value FROM json_each(?)) AND tag_id=?
-            AND NOT EXISTS(SELECT 1 FROM tag_relations r WHERE r.source_id=tag_relations.source_id AND r.tag_id=? AND r.name=tag_relations.name)`)
-            .run(to, encodedAll, from, to);
-          db.prepare("DELETE FROM tag_relations WHERE source_id IN(SELECT value FROM json_each(?)) AND tag_id=?").run(encodedAll, from);
-          if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization_bindings'").get()) {
-            db.prepare("UPDATE organization_bindings SET tag_id=? WHERE element_id IN(SELECT value FROM json_each(?)) AND tag_id=?")
-              .run(to, encodedAll, from);
-          }
-        }
-
-        // Drop relations that would become cross-space (other end stays in source / other space).
-        const broken = db.prepare(`SELECT id FROM element_relations WHERE
-          (source_id IN(SELECT value FROM json_each(?)) OR target_id IN(SELECT value FROM json_each(?)))
-          AND NOT (
-            source_id IN(SELECT value FROM json_each(?)) AND target_id IN(SELECT value FROM json_each(?))
-          )
-          AND NOT (
-            (source_id IN(SELECT value FROM json_each(?)) AND target_id IN(SELECT id FROM elements WHERE space_id=? AND deleted_at IS NULL))
-            OR (target_id IN(SELECT value FROM json_each(?)) AND source_id IN(SELECT id FROM elements WHERE space_id=? AND deleted_at IS NULL))
-          )`).all(encodedAll, encodedAll, encodedAll, encodedAll, encodedAll, targetId, encodedAll, targetId);
-        // Simpler: after move, delete any relation whose ends differ in space_id.
-        db.prepare("UPDATE elements SET space_id=?, updated_at=? WHERE id IN(SELECT value FROM json_each(?))")
-          .run(targetId, new Date().toISOString(), encodedAll);
-        const dropped = db.prepare(`SELECT id FROM element_relations WHERE
-          (SELECT space_id FROM elements WHERE id=source_id) != (SELECT space_id FROM elements WHERE id=target_id)`).all();
-        for (const { id } of dropped) {
-          db.prepare("DELETE FROM element_provenance WHERE relation_id=?").run(id);
-          db.prepare("DELETE FROM organization_bindings WHERE relation_id=?").run(id);
-          db.prepare("DELETE FROM element_relations WHERE id=?").run(id);
-        }
-        // Canvas is per-element; remove nodes from the source space canvas.
+        const now = new Date().toISOString();
+        moveTags(db, encodedAll, targetId);
+        detachRelations(db, affected, now);
+        const { changes } = db.prepare("UPDATE elements SET space_id=?, updated_at=? WHERE id IN(SELECT value FROM json_each(?))")
+          .run(targetId, now, encodedAll);
+        if (changes !== moveCount) throw elementError("内容已变化，请重新查看移动预览", 409);
         db.prepare("DELETE FROM canvas_positions WHERE element_id IN(SELECT value FROM json_each(?))").run(encodedAll);
-        // Tag relations whose tag ended up in a different space than the source element should go.
-        db.prepare(`DELETE FROM tag_relations WHERE source_id IN(SELECT value FROM json_each(?))
-          AND (SELECT space_id FROM tags WHERE id=tag_id) != (SELECT space_id FROM elements WHERE id=source_id)`).run(encodedAll);
 
         return {
           ok: true,
           movedIds: ids,
           targetSpaceId: targetId,
-          relationsDropped: dropped.length + broken.length,
+          relationsDropped: affected.length,
         };
       });
     },

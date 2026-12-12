@@ -54,6 +54,21 @@ export default function MagnetImports({ spaces, currentSpaceId, onOpen, onChange
     window.addEventListener('paste', paste); window.addEventListener('keydown', shortcut);
     return () => { canceled = true; clearTimeout(timer); window.removeEventListener('paste', paste); window.removeEventListener('keydown', shortcut); };
   }, []);
+  useEffect(() => {
+    const linked = () => {
+      const task = Number(new URLSearchParams(location.hash.split('?')[1]).get('task'));
+      if (location.hash.startsWith('#imports?') && task > 0) setId(task);
+    };
+    window.addEventListener('hashchange', linked);
+    return () => window.removeEventListener('hashchange', linked);
+  }, []);
+  const planHeading = useRef(null), scrolledTask = useRef(null);
+  useEffect(() => {
+    const task = Number(new URLSearchParams(location.hash.split('?')[1]).get('task'));
+    if (task !== detail?.id || !planHeading.current || scrolledTask.current === task) return;
+    planHeading.current.scrollIntoView({ block: 'start' });
+    scrolledTask.current = task;
+  }, [detail?.id, detail?.plan?.version]);
   const selected = useRef(id); selected.current = id;
   useEffect(() => { if (!spaceId && currentSpaceId) setSpaceId(currentSpaceId); }, [currentSpaceId]);
   async function refresh() {
@@ -119,7 +134,7 @@ export default function MagnetImports({ spaces, currentSpaceId, onOpen, onChange
           {!['queued', 'running'].includes(detail.state) && <button disabled={busy} onClick={() => { if (window.confirm('清理只删除本任务缓存，保留已入库内容。未完成任务可能需要重新下载和确认计划，是否继续？')) act('clean'); }}>清理缓存</button>}
         </div>
         {detail.results.length > 0 && <div><h3>结果图集</h3>{detail.results.map(r => <button key={r.key} disabled={!r.albumId} onClick={() => onOpen(r.albumId)}>{r.albumId ? `打开图集 #${r.albumId}` : '图集已删除'}</button>)}</div>}
-        {detail.plan && <div className="magnet-plan"><h3>图集预览</h3>{detail.plan.candidates.map(c => {
+        {detail.plan && <div className="magnet-plan"><h3 ref={planHeading}>图集预览</h3>{detail.plan.candidates.map(c => {
           const value = edits.find(e => e.key === c.key) || { ...c, tags: c.tags.join(', '), fileKeys: c.files.map(f => f.key) }, editable = detail.state === 'confirmation';
           return <article key={c.key}><label><input type="checkbox" disabled={!editable || busy} checked={value.selected} onChange={e => edit(c.key, { selected: e.target.checked })} />{c.files.length} 张图片{c.overLimit && ' · 超出图集容量，请排除此组'}</label><label>标题<input value={value.title} disabled={!editable || busy} onChange={e => edit(c.key, { title: e.target.value })} maxLength={200} /></label><label>标签（逗号分隔）<input value={value.tags} disabled={!editable || busy} onChange={e => edit(c.key, { tags: e.target.value })} /></label>
             {detail.state !== 'completed' && <div className="magnet-thumbs">{c.files.slice(0, 8).map(f => <img key={f.key} loading="lazy" src={apiUrl(`/api/magnet-imports/${detail.id}/preview?key=${encodeURIComponent(f.key)}`)} alt={f.fileName} />)}</div>}

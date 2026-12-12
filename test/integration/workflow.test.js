@@ -63,6 +63,27 @@ test('unified run supports full execution and repeated changed runs with idempot
   for (const count of [0, 21, 1.5, '2']) await assert.rejects(service.derive(first.id, { requestKey: key(), count }), /运行次数/);
 });
 
+test('batch counters cover all items and status filters run before pagination', async (t) => {
+  const { service } = await fixture(t);
+  const items = Array.from({ length: 40 }, (_, i) => String(i + 1));
+  const check = n('check', 'review', { valueType: 'text' }, { value: { kind: 'item' } });
+  const loop = n('loop', 'foreach', { itemsType: 'list<text>', maxItems: 40, captureTypes: {}, body: { nodes: [check], outputs: { text: o('check') } } }, { items: c(items) });
+  const started = await run(service, create(service, definition([loop])));
+  const id = service.run(started.id).rootInstances[0].id;
+  const page = await until(() => service.batch(started.id, id), (b) => b.counts.waiting === 10);
+  const next = service.batch(started.id, id, 20);
+  assert.deepEqual(next.counts, page.counts);
+  assert.equal(next.items[0].index, 20);
+  assert.equal(page.counts.queued, 30);
+  const pending = service.batch(started.id, id, 20, 'queued');
+  assert.equal(pending.total, 30);
+  assert.equal(pending.items[0].index, 30);
+  const review = service.batch(started.id, id, 20, 'waiting');
+  assert.equal(review.offset, 0);
+  assert.equal(review.items.length, 10);
+  assert.ok(review.items.every((item) => item.state === 'waiting_review'));
+});
+
 test('a loop runs ten Grok steps together and keeps later items queued', async (t) => {
   let started = 0;
   let release; const gate = new Promise((resolve) => { release = resolve; });

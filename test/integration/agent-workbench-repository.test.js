@@ -58,7 +58,7 @@ test('session search finds historical prompts and streamed replies, preserving m
   for (let i = 0; i < 201; i++) create('interactive');
   assert.ok(!repo.list().some(row => row.id === oldest.id));
   const [hit] = search('cache[key]').results;
-  assert.deepEqual(hit, { id: oldest.id, turnId: turn.id, title: '同名会话', role: 'assistant',
+  assert.deepEqual(hit, { id: oldest.id, workspaceId: workspace.id, turnId: turn.id, title: '同名会话', role: 'assistant',
     snippet: { before: '建议使用 ', match: 'Cache[Key]', after: ' 保存数据' } });
   for (const absent of ['数据另起', '一段独立', '内部记录', '100xx旧问题', '']) {
     assert.deepEqual(search(absent), { results: [], nextBefore: null });
@@ -72,6 +72,15 @@ test('session search finds historical prompts and streamed replies, preserving m
   assert.equal(new Set(hits.map(row => row.id)).size, 33);
   assert.equal(hits.at(-1).id, oldest.id);
   assert.equal(hits.at(-1).role, 'user');
+  const named = (purpose, imageConversation = false) => repo.createSession({ workspaceId: workspace.id, engine: 'grok-build',
+    purpose, policy: {}, data: { title: '阶段回顾', imageConversation } });
+  const visible = named('interactive');
+  named('workflow');
+  named('interactive', true);
+  const [titleHit, ...extra] = search('回顾').results;
+  assert.deepEqual(extra, []);
+  assert.deepEqual(titleHit, { id: visible.id, workspaceId: workspace.id, turnId: null, role: 'title', title: '阶段回顾',
+    snippet: { before: '阶段', match: '回顾', after: '' } });
 });
 
 test('workbench migration, idempotent turns, event ordering, approvals and restart recovery preserve authority', t => {

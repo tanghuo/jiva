@@ -22,7 +22,8 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import { acquireExternalResource, withExternalResource } from '../../src/agent/executors/resourceGate.js';
 import { externalResourceLimits } from '../../src/shared/domain/externalResources.js';
-import { elementContent } from '../../src/shared/domain/elements.js';
+import { createElementRepository } from '../../src/server/data/elementRepository.js';
+import { createElementService } from '../../src/server/application/elementService.js';
 const key = () => randomUUID();
 const config = () => ({ chat: { grokBuild: { model: 'fixture' } } });
 async function until(fn) { for (let i = 0; i < 500; i++) { const result = fn(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 10)); } throw new Error('timeout'); }
@@ -30,7 +31,7 @@ async function fixture(t, extra = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'wiki-agent-workflow-')), db = initDb(':memory:');
   const sessions = createAgentWorkbenchRepository(db), repo = createAgentTaskRepository(db), workflowRepo = createWorkflowRepository(db);
   const workflow = createWorkflowService({ repo: workflowRepo, store: createWorkflowStore(dir), executionConfig: config, ...extra });
-  const tasks = createAgentTaskService({ repo, sessions, store: createAgentArtifactStore(dir), workflow, wiki: { create: value => ({ id: elementContent(value).body.length }) }, executionConfig: config });
+  const tasks = createAgentTaskService({ repo, sessions, store: createAgentArtifactStore(dir), workflow, wiki: createElementService(createElementRepository(db)), executionConfig: config });
   const workspace = sessions.createWorkspace({ kind: 'scratch', userPath: dir, path: dir, identity: dir });
   const session = sessions.createSession({ workspaceId: workspace.id, engine: 'fixture', policy: {} });
   const turn = sessions.startTurn(sessions.queueTurn(session.id, key(), { text: 'fixture' }).id);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../../api.js';
 
-export default function useWorkbenchModels(engines, enabled) {
+export default function useWorkbenchModels(engines, enabled, forRefinement = false) {
   const [catalog, setCatalog] = useState({});
   const entries = useRef(new Map()), mounted = useRef(true);
   const publish = useCallback((engine, entry, value) => {
@@ -14,7 +14,8 @@ export default function useWorkbenchModels(engines, enabled) {
     const entry = { value: previous?.value, loading: true, authRequired: previous?.authRequired || false, controller: new AbortController() };
     entries.current.set(engine, entry);
     publish(engine, entry, { models: previous?.value?.models || [], loading: true, connecting: authenticate, authRequired: entry.authRequired, error: '' });
-    entry.promise = request(`/api/agent/engines/${engine}/${authenticate ? 'connect' : 'models'}`, { signal: entry.controller.signal, ...(authenticate ? { method: 'POST', body: '{}' } : {}) }).then(value => {
+    const purpose = forRefinement && engine === 'codex-cli' ? '?purpose=prompt-refine' : '';
+    entry.promise = request(`/api/agent/engines/${engine}/${authenticate ? 'connect' : 'models'}${purpose}`, { signal: entry.controller.signal, ...(authenticate ? { method: 'POST', body: '{}' } : {}) }).then(value => {
       entry.value = value;
       entry.authRequired = false;
       publish(engine, entry, { ...value, loading: false, error: '' });
@@ -26,7 +27,7 @@ export default function useWorkbenchModels(engines, enabled) {
       return null;
     }).finally(() => { entry.loading = false; });
     return entry.promise;
-  }, [publish]);
+  }, [publish, forRefinement]);
   const connectAntigravity = useCallback(() => load('antigravity-acp', true, true), [load]);
   useEffect(() => {
     mounted.current = true;

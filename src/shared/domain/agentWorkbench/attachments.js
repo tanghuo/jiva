@@ -1,5 +1,10 @@
 export const maxWorkbenchAttachments = 8;
 export const maxImageConversationReferences = 5;
+export function imageReferenceLimit(engine) {
+  if (engine === 'comfyui-qwen') return 6;
+  return engine === 'grok-build' ? maxWorkbenchAttachments : maxImageConversationReferences;
+}
+
 export const maxAttachmentBytes = 25 * 1024 * 1024;
 
 export function attachmentKind({ name = '', type = '' } = {}) {

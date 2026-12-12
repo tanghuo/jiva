@@ -7,7 +7,77 @@ import sharp from 'sharp';
 import { initDb } from '../../src/server/data/sqlite.js';
 import { createAgentWorkbenchRepository } from '../../src/server/data/agentWorkbenchRepository.js';
 import { createAgentTaskRepository } from '../../src/server/data/agentTaskRepository.js';
+import { createElementRepository } from '../../src/server/data/elementRepository.js';
 import { createAgentArtifactStore } from '../../src/server/assets/agentArtifactStore.js';
+
+test('session lists batch reads and keep reply and artifact receipts distinct through moves and deletion', t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const sessions = createAgentWorkbenchRepository(db), tasks = createAgentTaskRepository(db), wiki = createElementRepository(db);
+  const workspace = sessions.createWorkspace({ kind: 'scratch', path: '.', userPath: '.', identity: 'fixture' });
+  const create = () => sessions.createSession({ workspaceId: workspace.id, engine: 'grok-build', policy: {} });
+  const session = create(), other = create();
+  const upload = (id, key) => tasks.publishArtifact(id, { type: 'text', storageKey: key, hash: key, byteSize: 1, mimeType: 'text/plain' });
+  const completeTurn = key => sessions.finish(sessions.startTurn(sessions.queueTurn(session.id, key, { text: key }).id).id, 'completed');
+  const turn = completeTurn('request');
+  const artifact = upload(session.id, 'first');
+  assert.equal(artifact.id, turn.id);
+  const save = key => tasks.commitWiki(key, () => ({ element: wiki.createText({ body: String(key), tags: [] }) })).element;
+  const reply = save(`reply:${turn.id}`), file = save(artifact.id);
+  const target = wiki.spaces.create({ name: '项目' });
+  wiki.spaces.moveElements(reply.spaceId, { ids: [reply.id], targetSpaceId: target.id });
+  wiki.trash(file.id);
+  upload(other.id, 'unrelated');
+  for (let i = 0; i < 12; i++) {
+    upload(session.id, 'file-' + i);
+    completeTurn('request-' + i);
+  }
+  const prepare = t.mock.method(db, 'prepare');
+  const list = sessions.list();
+  const turns = tasks.withReplyReceipts(sessions.detail(session.id).turns);
+  const artifacts = tasks.artifacts(session.id);
+  assert.ok(prepare.mock.callCount() <= 8, 'reading a session must not prepare a query per turn or file');
+  assert.deepEqual(list, [sessions.session(other.id), sessions.session(session.id)]);
+  assert.equal(turns[0].wikiReceipt.elementId, reply.id);
+  assert.equal(turns[0].wikiReceipt.spaceId, target.id);
+  assert.equal(turns[0].wikiReceipt.spaceName, target.name);
+  assert.ok(turns.slice(1).every(item => item.wikiReceipt === null));
+  assert.equal(artifacts.length, 13);
+  assert.equal(artifacts.at(-1).id, artifact.id);
+  assert.equal(artifacts.at(-1).wikiReceipt.elementId, file.id);
+  assert.ok(artifacts.at(-1).wikiReceipt.deletedAt);
+  assert.ok(artifacts.slice(0, -1).every(item => item.wikiReceipt === null));
+  wiki.purge(file.id);
+  assert.equal(tasks.artifacts(session.id).at(-1).wikiReceipt, null);
+});
+
+test('image results page across sessions by artifact time with stable ties and exclude reference images', t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const sessions = createAgentWorkbenchRepository(db), tasks = createAgentTaskRepository(db);
+  const workspace = sessions.createWorkspace({ kind: 'scratch', path: '.', userPath: '.', identity: 'fixture' });
+  function turn(title, imageConversation, purpose = 'interactive') {
+    const session = sessions.createSession({ workspaceId: workspace.id, engine: 'codex-cli', policy: {}, purpose, data: { title, imageConversation } });
+    return sessions.queueTurn(session.id, title, { text: title });
+  }
+  const a = turn('一', true), b = turn('二', true);
+  const file = key => ({ type: 'image', storageKey: key, hash: 'fixture', byteSize: 1, mimeType: 'image/png', metadata: { width: 8, height: 6 } });
+  const save = (turn, key) => tasks.publishTurnImage(turn.sessionId, turn.id, file(key)).id;
+  tasks.publishArtifact(a.sessionId, file('reference'));
+  save(turn('普通会话', false), 'ordinary');
+  save(turn('工作流', true, 'workflow'), 'workflow');
+  assert.deepEqual(tasks.imageResults(), { results: [], nextBefore: null });
+
+  const ids = Array.from({ length: 32 }, (_, i) => save(i % 2 ? a : b, String(i)));
+  db.prepare('UPDATE agent_artifacts SET created_at=100').run();
+  db.prepare('UPDATE agent_artifacts SET created_at=200 WHERE id=?').run(ids[0]);
+  const first = tasks.imageResults();
+  assert.equal(first.results[0].id, ids[0]);
+  assert.ok(first.nextBefore);
+  save(b, 'newer');
+  const second = tasks.imageResults(first.nextBefore);
+  assert.equal(second.nextBefore, null);
+  assert.deepEqual([...first.results, ...second.results].map(row => row.id), [ids[0], ...ids.slice(1).reverse()]);
+  assert.deepEqual([first.results[0].sessionId, first.results[0].turnId, first.results[0].prompt], [b.sessionId, b.id, '二']);
+});
 
 test('paid operation approval creates one task; restart never redispatches an attempted task; artifact references enforce ownership', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'wiki-agent-tasks-'));

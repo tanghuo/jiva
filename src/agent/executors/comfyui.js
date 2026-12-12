@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import sharp from "sharp";
 import { withExternalResource } from './resourceGate.js';
 import { comfyuiRequest as request, comfyuiJson as json } from "./comfyuiApi.js";
-import { comfyuiConfig, configuredComfyuiWorkflow, maxComfyOutputImages } from "../../shared/domain/comfyui.js";
+import { comfyuiConfig, configuredComfyuiWorkflow, isOptionalComfyReference, maxComfyOutputImages } from "../../shared/domain/comfyui.js";
 import { maxImageBytes } from "../../shared/domain/elements.js";
 import { loadComfyuiWorkflow } from './comfyuiWorkflows.js';
 
@@ -60,8 +60,8 @@ export const comfyuiImageExecutor = {
 };
 
 
-function outputImages(record, config, multiple) {
-  const images = record.outputs?.[config.outputNodeId]?.images;
+function outputImages(record, outputNodeId, multiple) {
+  const images = record.outputs?.[outputNodeId]?.images;
   if (!Array.isArray(images) || !images.length) throw new Error("ComfyUI 所选输出节点没有返回图片，请检查输出节点和工作流");
   if (!multiple && images.length !== 1) throw new Error(`ComfyUI 返回了 ${images.length} 张图片；当前入口只接受单张结果，请使用工作流生图接收多张图片`);
   if (images.length > maxComfyOutputImages) throw new Error(`ComfyUI 单次最多接收 ${maxComfyOutputImages} 张图片，请降低生成数量`);
@@ -82,7 +82,7 @@ async function downloadImage(config, image, signal) {
 }
 
 // Query only an already recorded task. This path never POSTs /prompt.
-export async function recoverComfyuiImage(settings, ticket, { signal, multiple = false } = {}) {
+export async function recoverComfyuiImage(settings, ticket, { signal, multiple = false, outputNodeId = settings?.outputNodeId } = {}) {
   const config = comfyuiConfig(settings);
   const sequential = typeof ticket !== 'string';
   const promptIds = sequential ? ticket?.promptIds : [ticket];
@@ -97,7 +97,7 @@ export async function recoverComfyuiImage(settings, ticket, { signal, multiple =
       const record = history[promptId];
       if (!record) throw new Error('远端尚无此任务的完成记录；保留未知状态，请稍后核查');
       if (record.status?.status_str === 'error') throw new Error('远端记录确认任务失败；保留未知事实，可明确重新执行');
-      images.push(...outputImages(record, config, sequential ? false : multiple));
+      images.push(...outputImages(record, outputNodeId, sequential ? false : multiple));
     }
     const results = [];
     for (const image of images) results.push(await downloadImage(config, image, signal));
@@ -152,8 +152,11 @@ async function waitForImages(config, promptId, signal, report, multiple) {
     const record = history[promptId];
     if (record) {
       const error = record.status?.messages?.findLast((entry) => ["execution_error", "execution_interrupted"].includes(entry?.[0]));
-      if (record.status?.status_str === "error" || error) throw new Error(`ComfyUI 执行失败：${String(error?.[1]?.exception_message || error?.[0] || "请检查 ComfyUI 执行记录").slice(0, 1500)}`);
-      return outputImages(record, config, multiple);
+      if (record.status?.status_str === "error" || error) {
+        const failure = new Error(`ComfyUI 执行失败：${String(error?.[1]?.exception_message || error?.[0] || "请检查 ComfyUI 执行记录").slice(0, 1500)}`);
+        throw Object.assign(failure, { unknown: false });
+      }
+      return outputImages(record, config.outputNodeId, multiple);
     }
     if (queue) {
       if (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)) throw new Error("ComfyUI 返回了无效队列信息");
@@ -193,6 +196,17 @@ async function uploadReference(config, entry, workspace, signal) {
   return { filename: `${uploaded.subfolder}/${uploaded.name}`, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
+function configureReferenceSlots(workflow, mappings, count) {
+  if (count > mappings.length || mappings.slice(count).some(({ nodeId }) => !isOptionalComfyReference(workflow[nodeId]))) {
+    throw new Error(`参考图数量 ${count} 与映射数量 ${mappings.length} 不一致，缺省位置必须是可选参考图`);
+  }
+  mappings.forEach(({ nodeId }, index) => {
+    const node = workflow[nodeId];
+    if (isOptionalComfyReference(node)) node.inputs.enabled = index < count;
+  });
+  return mappings.slice(0, count);
+}
+
 export async function generateComfyui(value, options) {
   return withExternalResource(`comfyui:${new URL(options.config.baseUrl).origin}`, options.signal, () => generateComfyuiUnlocked(value, options));
 }
@@ -207,6 +221,7 @@ async function generateComfyuiUnlocked(value, options) {
   if (counts.some((value) => value !== 1 && value !== count)) throw new Error('多个 batch_size 的生成数量不一致，请设置相同数量或保留为 1');
   for (const node of Object.values(workflow)) if (typeof node.inputs.batch_size === 'number') node.inputs.batch_size = 1;
   const settings = { ...config, workflow }, requests = [], images = [];
+  if (value.referencePaths?.length && config.imageInputs) configureReferenceSlots(workflow, config.imageInputs, value.referencePaths.length);
   const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(1800000 * count)]);
   let dispatched = false;
   try {
@@ -278,8 +293,7 @@ async function generateComfyuiRequest(value, { config: settings, workspace, sign
   let imageMappings = [];
   if (value.referencePaths?.length) {
     if (config.imageInputs !== undefined) {
-      if (config.imageInputs.length !== value.referencePaths.length) throw new Error(`参考图数量 ${value.referencePaths.length} 与映射数量 ${config.imageInputs.length} 不一致`);
-      imageMappings = config.imageInputs;
+      imageMappings = configureReferenceSlots(workflow, config.imageInputs, value.referencePaths.length);
     } else {
       const inputs = Object.entries(workflow).filter(([, node]) => node.class_type === 'LoadImage');
       if (inputs.length !== 1) throw new Error(inputs.length ? '所选输出依赖多个 LoadImage 图片入口，无法确定附件应替换哪张图；请配置参考图映射' : '所选输出没有 LoadImage 图片入口，请选择支持图片输入的工作流');
@@ -317,7 +331,7 @@ async function generateComfyuiRequest(value, { config: settings, workspace, sign
       submitted = await json(config, "/prompt", { method: "POST", body: { prompt: workflow, client_id: clientId, prompt_id: requestedPromptId } });
       if (typeof submitted.prompt_id !== "string" || !/^[\w-]{1,128}$/.test(submitted.prompt_id)) throw new Error("服务未返回有效任务 ID");
     } catch (error) {
-      if (error.httpStatus && error.httpStatus < 500) throw error;
+      if (error.httpStatus && error.httpStatus < 500) throw Object.assign(error, { unknown: false });
       throw new Error(`ComfyUI 提交状态未知：${error.message}。请先到 ComfyUI 查看，勿重复提交。请求关联 ID：${clientId}`);
     }
     promptId = submitted.prompt_id;

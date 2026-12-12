@@ -203,6 +203,7 @@ export function createMagnetImportService({ repo, wiki, adapter, store, limits }
     try { await working; } finally { working = null; }
   }
   const service = {
+    pendingConfirmations: () => repo.pendingConfirmations(),
     async status() {
       const available = await adapter.available();
       const tasks = repo.list().map(r => { const { plan, files, ...summary } = r; return { ...summary, results: repo.albums(r.id), imported: repo.items(r.id).length }; });

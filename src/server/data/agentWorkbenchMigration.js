@@ -21,3 +21,18 @@ export function migrateAgentWorkbench(db) {
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
 }
+
+export function migrateAgentImageRedraws(db) {
+  if (db.prepare('SELECT 1 FROM wiki_schema WHERE version=57').get()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      DROP INDEX agent_one_active_turn;
+      CREATE UNIQUE INDEX agent_one_active_turn ON agent_turns(session_id)
+        WHERE state IN(0,1,2,3) AND input->'$.redraw' IS NULL;
+      CREATE INDEX agent_active_turns ON agent_turns(session_id) WHERE state IN(0,1,2,3);
+      INSERT INTO wiki_schema VALUES(57);
+    `);
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}

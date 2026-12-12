@@ -7,10 +7,11 @@ import VideoAnalysisSettings from "./VideoAnalysisSettings.jsx";
 import ElementUsagePanel from "./ElementUsagePanel.jsx";
 import { QuotaAppearanceSettings, QuotaSourceSettings } from './QuotaSettings.jsx';
 import Pan115Connections from './Pan115Connections.jsx';
+import WorkbenchSettings from './features/agentWorkbench/WorkbenchSettings.jsx';
 import { ConfirmDialog, DialogFrame, SaveBar } from "./ui/index.js";
 
 // Sections whose changes wait for an explicit save. 外观 / 浏览偏好 and 词表 apply immediately, so they get no save bar.
-const savedSections = new Set(["sharing", "agent-connect", "agent-org", "video"]);
+const savedSections = new Set(["sharing", "agent-connect", "workbench", "agent-org", "video"]);
 
 const themes = [
   { id: "auto", name: "跟随系统", description: "浅色暖纸，深色夜幕" },
@@ -27,6 +28,7 @@ const navGroups = [
       { id: "general", icon: Palette, title: "外观与浏览", description: "主题、卡片标签" },
       { id: "sharing", icon: Wifi, title: "局域网共享", description: "访问地址、开关" },
       { id: "agent-connect", icon: Bot, title: "Agent 连接", description: "聊天引擎、程序与模型" },
+      { id: "workbench", icon: Sparkles, title: "工作台与提示词", description: "工作台开关、提示词优化模型" },
       { id: "pan115", icon: Wifi, title: "115 连接", description: "扫码登录、重新登录" },
     ],
   },
@@ -49,6 +51,7 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
   const [vocabularyBusy, setVocabularyBusy] = useState(false);
   const [videoBusy, setVideoBusy] = useState(false), [videoDirty, setVideoDirty] = useState(false);
   const [videoOpened, setVideoOpened] = useState(initialSection === "video");
+  const [workbenchDirty, setWorkbenchDirty] = useState(false);
   const [sharingDirty, setSharingDirty] = useState(false), [connectDirty, setConnectDirty] = useState(false), [organizationDirty, setOrganizationDirty] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false), [saving, setSaving] = useState(false);
   // Connection and service sections register {save, discard} here; one save bar at the bottom saves them all.
@@ -58,17 +61,25 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
   const registerConnect = useCallback((entry) => { savers.current["agent-connect"] = entry; }, []);
   const registerOrganization = useCallback((entry) => { savers.current["agent-org"] = entry; }, []);
   const registerVideo = useCallback((entry) => { savers.current.video = entry; }, []);
+  const registerWorkbench = useCallback((entry) => { savers.current.workbench = entry; }, []);
   const busy = sharingBusy || organizationBusy || vocabularyBusy || videoBusy || saving;
   const dirty = [
     sharingDirty && { id: "sharing", label: "局域网共享" },
     connectDirty && { id: "agent-connect", label: "Agent 连接" },
+    workbenchDirty && { id: "workbench", label: "工作台与提示词" },
     organizationDirty && { id: "agent-org", label: "自动整理与检索" },
     videoDirty && { id: "video", label: "视频与画面检索" },
   ].filter(Boolean);
   const dirtyLabel = dirty.map((entry) => entry.label);
   async function saveAll() {
     setSaving(true);
-    try { for (const { id } of dirty) await savers.current[id]?.save(); }
+    try {
+      for (const { id } of dirty) {
+        const saver = savers.current[id];
+        if (saver && !await saver.save()) { go(id); return false; }
+      }
+      return true;
+    }
     finally { setSaving(false); }
   }
   function discardAll() { for (const { id } of dirty) savers.current[id]?.discard(); }
@@ -87,6 +98,13 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
   return <><DialogFrame bare title="设置" className="wiki-dialog settings-dialog" closeLabel="关闭设置" busy={busy} onClose={close}>
     <div className="settings-layout">
       <nav className="settings-nav" aria-label="设置分类">
+        <div className="settings-mobile-category"><label htmlFor="settings-current-category">设置分类</label>
+          <select id="settings-current-category" value={activeSection} disabled={busy} onChange={(event) => go(event.target.value)}>
+            {navGroups.map((group) => <optgroup key={group.label} label={group.label}>
+              {group.items.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+            </optgroup>)}
+          </select>
+        </div>
         {navGroups.map((group) => <div key={group.label} className="settings-nav-group">
           <p className="settings-nav-label">{group.label}</p>
           {group.items.map(({ id, icon: Icon, title, description }) => <button key={id} aria-current={activeSection === id ? "page" : undefined} aria-controls={`settings-${id}`} disabled={busy} onClick={() => go(id)}>
@@ -95,7 +113,7 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
         </div>)}
       </nav>
       <div className="settings-content" ref={contentRef}>
-      {activeSection === 'pan115' && <Pan115Connections />}
+      {activeSection === 'pan115' && <div id="settings-pan115"><Pan115Connections /></div>}
       <div id="settings-general" hidden={activeSection !== "general"}>
       <section className="settings-section" aria-labelledby="appearance-settings-heading">
         <header className="settings-section-header"><Palette size={19} /><h3 id="appearance-settings-heading">外观</h3></header>
@@ -112,20 +130,21 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
         <QuotaAppearanceSettings />
         <fieldset className="atmosphere-picker">
           <legend>氛围色</legend>
-          <label className="theme-option" style={{display:"flex",gap:"10px",alignItems:"center",justifyContent:"space-between",padding:"12px 14px",marginTop:"8px"}}>
-            <span className="theme-option-name" style={{paddingRight:0}}>减弱氛围色</span>
-            <input type="checkbox" style={{position:"static",margin:0}} checked={atmosphere === "soft"} onChange={(event) => onAtmosphereChange?.(event.target.checked ? "soft" : "full")} />
+          <label className="settings-toggle-row">
+            <span className="theme-option-name">减弱氛围色</span>
+            <input type="checkbox" checked={atmosphere === "soft"} onChange={(event) => onAtmosphereChange?.(event.target.checked ? "soft" : "full")} />
           </label>
-          <label className="theme-option" style={{display:"flex",gap:"10px",alignItems:"center",justifyContent:"space-between",padding:"12px 14px",marginTop:"12px"}}>
-            <span className="theme-option-name" style={{paddingRight:0}}>液态玻璃</span>
-            <input type="checkbox" style={{position:"static",margin:0}} checked={liquidGlass} disabled={typeof CSS !== "undefined" && !CSS.supports("backdrop-filter", "url(#liquid-glass-probe)")} onChange={(event) => onLiquidGlassChange?.(event.target.checked)} />
+          <label className="settings-toggle-row">
+            <span className="theme-option-name">液态玻璃</span>
+            <input type="checkbox" checked={liquidGlass} disabled={typeof CSS !== "undefined" && !CSS.supports("backdrop-filter", "url(#liquid-glass-probe)")} onChange={(event) => onLiquidGlassChange?.(event.target.checked)} />
           </label>
         </fieldset>
       </section>
       <section className="settings-section" aria-labelledby="browsing-settings-heading">
         <header className="settings-section-header"><Tags size={19} /><h3 id="browsing-settings-heading">浏览偏好</h3></header>
         <div className="wiki-form-fields">
-          <select aria-label="标签显示" value={cardTagDisplay} onChange={(event) => onCardTagDisplayChange(event.target.value)}>
+          <label htmlFor="settings-card-tags">标签显示</label>
+          <select id="settings-card-tags" value={cardTagDisplay} onChange={(event) => onCardTagDisplayChange(event.target.value)}>
             <option value="always">始终显示</option>
             <option value="hover">鼠标悬浮时显示</option>
           </select>
@@ -135,6 +154,8 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
       {activeSection === "general" && <details className="element-usage-entry wiki-muted"><summary>本地记录</summary><button className="text-button" onClick={() => setElementUsageOpen(true)}>查看内容使用统计</button></details>}
       <div id="settings-sharing" hidden={activeSection !== "sharing"}><LanSharingSettings onBusyChange={setSharingBusy} onDirtyChange={setSharingDirty} registerSave={registerSharing} /></div>
       <div id="settings-agent-connect" hidden={activeSection !== "agent-connect"}><OrganizationPanel mode="settings" focus="connection" onBusyChange={setOrganizationBusy} onDirtyChange={setConnectDirty} registerSave={registerConnect} />{activeSection==='agent-connect'&&<QuotaSourceSettings/>}</div>
+      <div id="settings-workbench" hidden={activeSection !== "workbench"}><WorkbenchSettings active={activeSection === "workbench"} disabled={busy}
+        onDirtyChange={setWorkbenchDirty} registerSave={registerWorkbench} onConnections={() => go("agent-connect")} /></div>
       <div id="settings-agent-org" hidden={activeSection !== "agent-org"}><OrganizationPanel mode="settings" focus="organization" onBusyChange={setOrganizationBusy} onDirtyChange={setOrganizationDirty} registerSave={registerOrganization} onChanged={onChanged} /></div>
       <div id="settings-video" hidden={activeSection !== "video"}>{videoOpened && <VideoAnalysisSettings onBusyChange={setVideoBusy} onDirtyChange={setVideoDirty} registerSave={registerVideo} onChanged={onChanged} />}</div>
       {activeSection === "vocabulary" && <div id="settings-vocabulary"><VocabularySettings onChanged={onChanged} onBusyChange={setVocabularyBusy} /></div>}
@@ -146,7 +167,7 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
   {confirmClose && <ConfirmDialog label="未保存的设置" title="还有改动没保存" tone="neutral" cancelLabel="继续编辑"
     confirmLabel="保存改动" busy={busy} busyLabel="正在保存…"
     onCancel={() => { setConfirmClose(false); go(dirty[0]?.id || activeSection); }}
-    onConfirm={async () => { await saveAll(); setConfirmClose(false); }}
+    onConfirm={async () => { const saved = await saveAll(); setConfirmClose(false); if (saved) onClose(); }}
     extra={<button type="button" className="danger-quiet" disabled={busy} onClick={onClose}>放弃改动并关闭</button>}>
     <p>{dirtyLabel.join("、")}里的改动还没保存。外观和浏览偏好已经自动保存，不受影响。</p>
   </ConfirmDialog>}

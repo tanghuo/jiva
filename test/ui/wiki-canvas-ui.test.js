@@ -36,7 +36,11 @@ async function setup(t) {
   const openCanvas = async (url = `${app.url}#wiki`) => {
     // Re-entering the same fragment is a same-document navigation, so reload to start a fresh canvas.
     if (page.url() === url) await page.reload(); else await page.goto(url);
-    await page.getByRole("complementary", { name: "内容导航" }).getByRole("button", { name: "关系画布", exact: true }).click();
+    const nav = page.getByRole("complementary", { name: "内容导航" });
+    await nav.waitFor();
+    const canvas = nav.getByRole("button", { name: "关系画布", exact: true });
+    if (!await canvas.isVisible()) await nav.getByRole("button", { name: "更多工具" }).click();
+    await canvas.click();
     await page.locator(".canvas-footer").waitFor();
     await page.getByText("正在读取画布…", { exact: true }).waitFor({ state: "hidden" });
   };
@@ -59,8 +63,7 @@ test("Canvas loading failures keep navigation available and recover after reload
   await error.getByRole("heading", { name: "关系画布暂时无法显示" }).waitFor();
   await page.unroute("**/assets/WikiCanvas-*.js");
   await error.getByRole("button", { name: "重新加载页面", exact: true }).click();
-  await page.getByRole("heading", { name: "全部内容", exact: true }).waitFor();
-  await page.getByRole("complementary", { name: "内容导航" }).getByRole("button", { name: "关系画布", exact: true }).click();
+  await page.getByRole("heading", { name: "关系画布", exact: true }).waitFor();
   await page.getByRole("button", { name: "选择内容：画布异常后仍可浏览的内容", exact: true }).waitFor();
   assert.equal(await page.getByRole("alert").count(), 0);
 });

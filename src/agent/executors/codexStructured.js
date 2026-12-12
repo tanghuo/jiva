@@ -32,9 +32,9 @@ export async function codexStructured({ config, signal, cwd, prompt, images, sch
       },
     });
     const started = await client.request("thread/start", { cwd, model, ephemeral: true, sandbox: "read-only", approvalPolicy: "never", allowProviderModelFallback: false });
-    if (started.model && started.model !== model) throw Object.assign(new Error('Codex 返回模型与请求模型不一致'), { code: 'MODEL_MISMATCH', retryable: false });
+    if (model && started.model && started.model !== model) throw Object.assign(new Error('Codex 返回模型与请求模型不一致'), { code: 'MODEL_MISMATCH', retryable: false });
     threadId = started.thread.id;
-    await client.request("turn/start", { threadId, model, outputSchema: schema,
+    await client.request("turn/start", { threadId, model: model || started.model, outputSchema: schema,
       input: [{ type: "text", text: prompt }, ...images.map((path) => ({ type: "localImage", path }))] });
     await completion.promise;
     return { text, usage };

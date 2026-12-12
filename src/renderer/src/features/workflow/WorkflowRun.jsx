@@ -97,7 +97,7 @@ function NodeResult({ instance, runId, onAction, expanded = false, definition, r
     if (!original || (original.type === 'list<image>' && !chosen?.length)) return;
     onAction(instance, 'accept', changed ? { value: original.type === 'text' ? editing : original.value.filter((v) => chosen.includes(v.artifactId)) } : {});
   }
-  return <div className="workflow-node-result" data-node-id={instance.nodeId}><div className="workflow-result-header"><button type="button" className="workflow-result-heading" aria-expanded={open} onClick={() => setOpen(!open)}><strong>{label}</strong>{isFinal && <span className="workflow-result-badge">最终结果</span>}{instance.itemId && !compact && <span>第 {instance.context.index + 1} 项</span>}<WorkflowStatusLight state={shown} label={instance.data?.reusedFrom && shown === 'succeeded' ? '已复用' : stateLabels[shown]} /></button>
+  return <div className="workflow-node-result" id={`workflow-review-${instance.id}`} data-node-id={instance.nodeId}><div className="workflow-result-header"><button type="button" className="workflow-result-heading" aria-expanded={open} onClick={() => setOpen(!open)}><strong>{label}</strong>{isFinal && <span className="workflow-result-badge">最终结果</span>}{instance.itemId && !compact && <span>第 {instance.context.index + 1} 项</span>}<WorkflowStatusLight state={shown} label={instance.data?.reusedFrom && shown === 'succeeded' ? '已复用' : stateLabels[shown]} /></button>
     </div>
     {editor}
     <ModelProgress instance={instance} />
@@ -141,18 +141,11 @@ function loopState(instance, summary, run) {
   return { state: 'succeeded', label: stateLabels.succeeded, note: '' };
 }
 
-function ItemCard({ item, runId, onAction, selected, setSelected, definition, run, filter }) {
+function ItemCard({ item, runId, onAction, selected, setSelected, definition, run }) {
   const state = itemState(item, definition, run), skipped = state === 'skipped';
   const attention = item.instances.filter((i) => ['waiting_review', 'unknown', 'failed'].includes(i.state));
   const waiting = item.instances.filter((i) => i.state === 'waiting_review');
   const rest = item.instances.filter((i) => !attention.includes(i));
-  if (filter && filter !== 'all') {
-    const map = { done: 'succeeded', waiting: 'waiting_review', error: 'failed', skipped: 'skipped', running: 'running', queued: 'pending' };
-    const want = map[filter];
-    if (want === 'failed' && !['failed', 'unknown'].includes(state)) return null;
-    if (want === 'running' && !['running', 'pending'].includes(state)) return null;
-    if (want && want !== 'failed' && want !== 'running' && state !== want) return null;
-  }
   const outputs = [...Object.entries(item.resultArtifacts || {}).map(([port, ref]) => ({ key: `reuse:${port}`, id: ref.artifactRef, label: `${variableLabel(port)} · 沿用上次结果` })), ...item.instances.filter((i) => i.state === 'succeeded').flatMap((i) => visibleOutputs(i).map(([port, id]) => ({ key: `${i.id}:${port}`, id, label: `${resultLabel(i, definition)} · ${outputLabel(i, port)}` })))];
   const failed = item.instances.find((i) => i.state === 'failed');
   const firstOut = outputs[0];
@@ -247,21 +240,27 @@ function FocusReview({ items, runId, onAction, definition, run, onClose, title }
   </div>;
 }
 
-function BatchTable({ runId, instanceId, instance, controlVersion, onAction, selected, setSelected, expanded, definition, run, summary, filter, onStats, title }) {
-  const [offset, setOffset] = useState(0), [batch, setBatch] = useState(null), [error, setError] = useState(''), [focus, setFocus] = useState(false);
+function BatchTable({ reviewLink, runId, instanceId, instance, controlVersion, onAction, selected, setSelected, expanded, definition, run, summary, filter, onStats, title }) {
+  const [offset, setOffset] = useState(Math.max(0, Math.floor((reviewLink?.index || 0) / 20) * 20)), [batch, setBatch] = useState(null), [error, setError] = useState(''), [focus, setFocus] = useState(false);
   useEffect(() => {
     let alive = true, timer;
-    async function poll() { if (document.hidden) { timer = setTimeout(poll, 2000); return; } try { const b = await request(`/api/workflow-runs/${runId}/batches/${instanceId}?offset=${offset}`); if (alive) { setBatch(b); setError(''); onStats?.(instanceId, b); } } catch (e) { if (alive) setError(e.message); } if (alive) timer = setTimeout(poll, 2000); }
-    poll(); return () => { alive = false; clearTimeout(timer); };
-  }, [runId, instanceId, offset, controlVersion, instance.state]);
+    async function poll() { if (document.hidden) { timer = setTimeout(poll, 2000); return; } try { const b = await request(`/api/workflow-runs/${runId}/batches/${instanceId}?offset=${offset}&filter=${filter}`); if (alive) { setBatch(b); setOffset(b.offset ?? 0); setError(''); onStats(instanceId, b.counts); } } catch (e) { if (alive) setError(e.message); } if (alive) timer = setTimeout(poll, 2000); }
+    setBatch(null); poll(); return () => { alive = false; clearTimeout(timer); };
+  }, [runId, instanceId, offset, controlVersion, instance.state, filter, onStats]);
+  const linkedReview = useRef(null);
+  useEffect(() => {
+    if (!batch || !reviewLink || linkedReview.current === reviewLink.id) return;
+    const target = document.getElementById('workflow-review-' + reviewLink.id);
+    if (target) { target.scrollIntoView({ block: 'center' }); linkedReview.current = reviewLink.id; }
+  }, [batch, reviewLink]);
   const shown = loopState(instance, summary, run);
   const waitingIds = (batch?.items || []).flatMap((item) => item.instances.filter((i) => i.state === 'waiting_review').map((i) => i.id));
   const canRetry = instance.state === 'failed' && (!summary || summary.failed > 0);
-  // Keep a hidden table so existing tests that look for tbody/tr/textarea still resolve.
   return <section className="workflow-batch"><header className="workflow-batch-heading"><h3>{resultLabel(instance, definition)} <WorkflowStatusLight className="workflow-batch-state" state={shown.state} label={shown.label} /></h3>{shown.note && <p className={shown.state === 'skipped' ? 'workflow-muted-note' : 'workflow-error'}>{shown.note}</p>}{canRetry && <button type="button" onClick={() => onAction(instance, 'retry')}>重试出错的项</button>}</header>{error && <p role="alert">{error}</p>}{batch && <>
-    <div className="workflow-actions"><span>第 {batch.total ? offset + 1 : 0}–{Math.min(offset + 20, batch.total)} 项，共 {batch.total} 项</span><button type="button" disabled={!offset} onClick={() => setOffset((v) => Math.max(0, v - 20))}>上一页</button><button type="button" disabled={offset + 20 >= batch.total} onClick={() => setOffset((v) => v + 20)}>下一页</button>{!!waitingIds.length && <button type="button" onClick={() => setSelected((ids) => [...new Set([...ids, ...waitingIds])])}>全选本页等你确认的（{waitingIds.length}）</button>}{!!waitingIds.length && <button type="button" onClick={() => setFocus(true)}>逐张确认 →</button>}</div>
+    <div className="workflow-actions"><span>第 {batch.total ? batch.offset + 1 : 0}–{Math.min(batch.offset + 20, batch.total)} 项，共 {batch.total} 项</span><button type="button" disabled={!offset} onClick={() => setOffset(Math.max(0, batch.offset - 20))}>上一页</button><button type="button" disabled={offset + 20 >= batch.total} onClick={() => setOffset(batch.offset + 20)}>下一页</button>{!!waitingIds.length && <button type="button" onClick={() => setSelected((ids) => [...new Set([...ids, ...waitingIds])])}>全选本页等你确认的（{waitingIds.length}）</button>}{!!waitingIds.length && <button type="button" onClick={() => setFocus(true)}>逐张确认 →</button>}</div>
     {!!waitingIds.length && <p className="workflow-review-note">确认后才会继续这一项后面的步骤；「通过」不等于存进资料库。可以逐项处理，也可以勾选后一起通过。</p>}
-    <div className="workflow-item-wall" aria-label="每项结果">{batch.items.map((item) => <ItemCard key={item.itemId} item={item} runId={runId} onAction={onAction} selected={selected} setSelected={setSelected} definition={definition} run={run} filter={filter} />)}</div>
+    {filter !== 'all' && batch.total === 0 && <p>当前没有符合筛选条件的项目。</p>}
+    <div className="workflow-item-wall" aria-label="每项结果">{batch.items.map((item) => <ItemCard key={item.itemId} item={item} runId={runId} onAction={onAction} selected={selected} setSelected={setSelected} definition={definition} run={run} />)}</div>
     {focus && <FocusReview items={batch.items} runId={runId} onAction={onAction} definition={definition} run={run} title={title} onClose={() => setFocus(false)} />}
   </>}</section>;
 }
@@ -295,9 +294,16 @@ function WorkflowResultRow({ children, ...props }) {
   return <div {...props} ref={ref} className="workflow-result-row">{children}</div>;
 }
 
-export default function WorkflowRun({ runId, definition, title, focusNodeId, onStateChange, onEditVersion, onDerived, onRun, runCount = 1, onRunCountChange, archived = false }) {
+export default function WorkflowRun({ reviewLink, runId, definition, title, focusNodeId, onStateChange, onEditVersion, onDerived, onRun, runCount = 1, onRunCountChange, archived = false }) {
   const [run, setRun] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), [after, setAfter] = useState(0), [events, setEvents] = useState([]), [selected, setSelected] = useState([]), [showGraph, setShowGraph] = useState(false), [diagnostics, setDiagnostics] = useState(false);
   const [focusedStep, setFocusedStep] = useState(null);
+  const linked = useRef(false);
+  useEffect(() => {
+    if (!run || !reviewLink || linked.current) return;
+    const root = (run.rootInstances || run.instances).find(i => i.nodeId === focusNodeId);
+    const row = root && document.getElementById(`workflow-step-${root.id}`);
+    if (row) { row.scrollIntoView({ block: 'center' }); linked.current = true; }
+  }, [run, reviewLink, focusNodeId]);
   const rerun = useRerunDraft(run);
   const [filter, setFilter] = useState('all'), [batchStats, setBatchStats] = useState({}), [notice, setNotice] = useState('');
   useEffect(() => { if (run) onStateChange?.(run.id, run.state); onRun?.(run); }, [run, onStateChange, onRun]);
@@ -326,26 +332,9 @@ export default function WorkflowRun({ runId, definition, title, focusNodeId, onS
     if (busy) return; setBusy(true); setError('');
     try { await fn(); await refresh(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   }
-  const onStats = useCallback((id, batch) => {
-    if (!batch?.items) return;
-    const counts = { total: batch.total, done: 0, waiting: 0, failed: 0, skipped: 0, running: 0, queued: 0, waitingIds: [] };
-    for (const item of batch.items) {
-      const state = itemState(item, run?.definition, run);
-      if (state === 'succeeded') counts.done++;
-      else if (state === 'waiting_review') { counts.waiting++; counts.waitingIds.push(...item.instances.filter((i) => i.state === 'waiting_review').map((i) => i.id)); }
-      else if (state === 'failed' || state === 'unknown') counts.failed++;
-      else if (state === 'skipped' || state === 'cancelled') counts.skipped++;
-      else if (state === 'running') counts.running++;
-      else counts.queued++;
-    }
-    // Scale page counts to the full total when we only see one page.
-    if (batch.total > batch.items.length) {
-      const seen = batch.items.length || 1;
-      const scale = (n) => Math.round((n / seen) * batch.total);
-      // Prefer exact totals from summaries when the loop has finished.
-      setBatchStats((old) => ({ ...old, [id]: { ...counts, _partial: true, done: scale(counts.done), waiting: scale(counts.waiting), failed: scale(counts.failed), skipped: scale(counts.skipped), running: scale(counts.running), queued: scale(counts.queued) } }));
-    } else setBatchStats((old) => ({ ...old, [id]: counts }));
-  }, [run]);
+  const onStats = useCallback((id, counts) => {
+    if (counts) setBatchStats((old) => ({ ...old, [id]: counts }));
+  }, []);
   if (!run) return <section className="workflow-run"><p>{error || '读取运行…'}</p></section>;
   const isSample = run.definition.nodes.some((n) => n.config.sampleSize === 1);
   const nextDefinition = isSample ? sampleDefinition(definition) : definition;
@@ -364,15 +353,9 @@ export default function WorkflowRun({ runId, definition, title, focusNodeId, onS
   const fromLoops = Object.values(batchStats);
   let progress;
   if (fromLoops.length) {
-    progress = fromLoops.reduce((acc, s) => ({ total: acc.total + (s.total || 0), done: acc.done + (s.done || 0), waiting: acc.waiting + (s.waiting || 0), failed: acc.failed + (s.failed || 0), skipped: acc.skipped + (s.skipped || 0), running: acc.running + (s.running || 0), queued: acc.queued + (s.queued || 0), waitingIds: [...acc.waitingIds, ...(s.waitingIds || [])] }), { total: 0, done: 0, waiting: 0, failed: 0, skipped: 0, running: 0, queued: 0, waitingIds: [] });
-    for (const loop of loops) {
-      const summary = summaries[loop.id];
-      if (!summary) continue;
-      const slot = batchStats[loop.id];
-      if (!slot) continue;
-      progress.done += summary.done - (slot.done || 0);
-      progress.skipped += summary.skipped - (slot.skipped || 0);
-      progress.failed += summary.failed - (slot.failed || 0);
+    progress = { total: 0, done: 0, waiting: 0, failed: 0, skipped: 0, running: 0, queued: 0 };
+    for (const counts of fromLoops) {
+      for (const key of Object.keys(progress)) progress[key] += counts[key];
     }
   } else {
     progress = {
@@ -383,7 +366,6 @@ export default function WorkflowRun({ runId, definition, title, focusNodeId, onS
       skipped: roots.filter((i) => isSkip(i, run.definition, run)).length,
       running: roots.filter((i) => i.state === 'running').length,
       queued: roots.filter((i) => ['pending', 'queued'].includes(i.state)).length,
-      waitingIds: roots.filter((i) => i.state === 'waiting_review').map((i) => i.id),
     };
   }
   const finished = progress.done + progress.skipped + progress.failed;
@@ -409,9 +391,9 @@ export default function WorkflowRun({ runId, definition, title, focusNodeId, onS
   <WorkflowRerun key={runId} run={run} draft={rerun.draft} reuse={rerun.reuse} busy={busy} disabled={archived} count={runCount} onCountChange={onRunCountChange} onClose={rerun.reset} onSubmit={(payload) => perform(async () => { const result = await command(`/api/workflow-runs/${runId}/derive`, payload); rerun.reset(); onDerived(result.id); })} />
   <div className="workflow-run-layout"><div className="workflow-run-main">
   {['queued', 'running'].includes(run.state) && !progress.waiting && <p className="workflow-waiting">正在处理。每一步的结果和需要你确认的内容会出现在下面。</p>}
-  {loops.map((i) => <div key={i.id} id={`workflow-step-${i.id}`}><WorkflowNodeEdit key={rerun.resetKey} run={run} nodeId={i.nodeId} draft={rerun.draft || run} setDefinition={rerun.setDefinition} setInputs={rerun.setInputs} busy={busy || archived} adapters={rerun.adapters} setReuse={rerun.setReuse} reuse={rerun.reuse} /><BatchTable runId={runId} instanceId={i.id} instance={i} controlVersion={run.controlVersion} onAction={nodeAction} selected={selected} setSelected={setSelected} expanded={i.nodeId === focusNodeId || i.id === focusedStep} definition={run.definition} run={run} summary={summaries[i.id]} filter={filter} onStats={onStats} title={title} /></div>)}
+  {loops.map((i) => <div key={i.id} id={`workflow-step-${i.id}`}><WorkflowNodeEdit key={rerun.resetKey} run={run} nodeId={i.nodeId} draft={rerun.draft || run} setDefinition={rerun.setDefinition} setInputs={rerun.setInputs} busy={busy || archived} adapters={rerun.adapters} setReuse={rerun.setReuse} reuse={rerun.reuse} /><BatchTable key={filter} reviewLink={filter === 'all' && focusNodeId === i.nodeId ? reviewLink : null} runId={runId} instanceId={i.id} instance={i} controlVersion={run.controlVersion} onAction={nodeAction} selected={selected} setSelected={setSelected} expanded={i.nodeId === focusNodeId || i.id === focusedStep} definition={run.definition} run={run} summary={summaries[i.id]} filter={filter} onStats={onStats} title={title} /></div>)}
   {!!nodeRoots.length && <fieldset disabled={busy} className="workflow-run-results">
-    {nodeRoots.map((i) => <WorkflowResultRow key={i.id} id={`workflow-step-${i.id}`} data-result-state={i.state}>{i.state === 'waiting_review' && (progress.waitingIds || []).length > 1 && <label className="workflow-review-select"><input type="checkbox" aria-label={`选中${resultLabel(i, run.definition)}`} checked={selected.includes(i.id)} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, i.id] : ids.filter((id) => id !== i.id))} /></label>}<NodeResult instance={i} runId={runId} onAction={nodeAction} expanded={i.nodeId === focusNodeId || i.id === focusedStep} definition={run.definition} run={run} skippedBefore={onlySkips} editor={canEditNode(nodeOf(i, run.definition), rerun.adapters) ? <WorkflowNodeEdit key={rerun.resetKey} run={run} nodeId={i.nodeId} draft={rerun.draft || run} setDefinition={rerun.setDefinition} setInputs={rerun.setInputs} busy={busy || archived} adapters={rerun.adapters} setReuse={rerun.setReuse} reuse={rerun.reuse} /> : null} /></WorkflowResultRow>)}
+    {nodeRoots.map((i) => <WorkflowResultRow key={i.id} id={`workflow-step-${i.id}`} data-result-state={i.state}>{i.state === 'waiting_review' && nodeRoots.filter((root) => root.state === 'waiting_review').length > 1 && <label className="workflow-review-select"><input type="checkbox" aria-label={`选中${resultLabel(i, run.definition)}`} checked={selected.includes(i.id)} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, i.id] : ids.filter((id) => id !== i.id))} /></label>}<NodeResult instance={i} runId={runId} onAction={nodeAction} expanded={i.nodeId === focusNodeId || i.id === focusedStep} definition={run.definition} run={run} skippedBefore={onlySkips} editor={canEditNode(nodeOf(i, run.definition), rerun.adapters) ? <WorkflowNodeEdit key={rerun.resetKey} run={run} nodeId={i.nodeId} draft={rerun.draft || run} setDefinition={rerun.setDefinition} setInputs={rerun.setInputs} busy={busy || archived} adapters={rerun.adapters} setReuse={rerun.setReuse} reuse={rerun.reuse} /> : null} /></WorkflowResultRow>)}
   </fieldset>}
   </div></div>
   </section>;

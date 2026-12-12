@@ -1,5 +1,5 @@
 import { checkJsonSchema } from '../../../shared/domain/workflow/jsonSchema.js';
-import { nodeTypes, validateDefinition, matchesType, outputType, outputPortName, workflowError, downstreamClosure, workflowLimits, executionNode, preparedElements, isRuntimeElement, bindings, validTextParts, sampleDefinition, loopItems } from '../../../shared/domain/workflow/contracts.js';
+import { nodeTypes, validateDefinition, matchesType, outputType, outputPortName, workflowError, downstreamClosure, workflowLimits, executionNode, preparedElements, isRuntimeElement, bindings, validTextParts, sampleDefinition, loopItems, runtimeInputProblem } from '../../../shared/domain/workflow/contracts.js';
 import { blankWorkflow, describeImagesExample } from '../../../shared/domain/workflow/examples.js';
 import { elementTags } from '../../../shared/domain/elements.js';
 import { modelAdapters, rejectSecrets } from '../modelAdapters/index.js';
@@ -8,6 +8,20 @@ import { createWorkflowScheduler } from './scheduler.js';
 
 const idNumber = (id) => { const n = Number(id); if (!Number.isSafeInteger(n) || n < 1) throw workflowError('无效 ID'); return n; };
 const outputNames = (node, outputs) => Object.fromEntries(Object.keys(outputs).map((port) => [port, outputPortName(node, port)]));
+const batchFilters = { succeeded: 'done', waiting_review: 'waiting', failed: 'error', unknown: 'error', cancelled: 'skipped', running: 'running', pending: 'queued' };
+
+function batchItemState(group, completed, cancelled, reviewNodes) {
+  if (completed) return completed.status;
+  if (group.some((i) => i.state === 'unknown')) return 'unknown';
+  if (group.some((i) => i.state === 'waiting_review')) return 'waiting_review';
+  if (group.some((i) => i.state === 'running')) return 'running';
+  if (group.length && group.every((i) => i.state === 'succeeded')) return 'succeeded';
+  if (group.some((i) => i.state === 'failed')) return 'failed';
+  if (cancelled) return 'cancelled';
+  if (!group.length || group.some((i) => i.state === 'pending')) return 'pending';
+  if (group.some((i) => i.state === 'cancelled' && reviewNodes.has(i.nodeId))) return 'cancelled';
+  return group.some((i) => i.state === 'blocked') ? 'failed' : 'succeeded';
+}
 function draft(value, adapters = modelAdapters) {
   if (!value || value.schemaVersion !== 1 || !Array.isArray(value.nodes) || Buffer.byteLength(JSON.stringify(value)) > 1024 * 1024) throw workflowError('定义需要 schemaVersion: 1、nodes，且须在 1 MiB 以内');
   rejectSecrets(value);
@@ -90,6 +104,8 @@ export function createWorkflowService({ repo, store, wiki, imageStore, execution
         if (!isRuntimeElement(n) || c.required !== false) throw workflowError(`请为${isRuntimeElement(n) ? '本次输入' : '固定素材'}「${n.name || n.id}」（${n.id}，${outputType(n)}）提供内容${isRuntimeElement(n) ? '' : '，可在运行准备页填写'}`);
         value = outputType(n).startsWith('list<') ? [] : outputType(n) === 'text' ? '' : outputType(n) === 'number' ? 0 : outputType(n) === 'boolean' ? false : {};
       }
+      const problem = isRuntimeElement(n) && runtimeInputProblem(n, value);
+      if (problem) throw workflowError(`「${n.name || n.id}」${problem}`);
       if (outputType(n) === 'image') value = await image(value);
       if (outputType(n) === 'list<image>') {
         if (!Array.isArray(value) || value.length > workflowLimits.items) throw workflowError('图片列表最多 1000 项');
@@ -162,6 +178,7 @@ export function createWorkflowService({ repo, store, wiki, imageStore, execution
     adapterConfigurationRoute: (path) => adapters.configurationRoute(path),
     catalog: () => ({ nodeTypes, adapters: adapters.catalog(), limits: workflowLimits, examples: [{ id: 'describe-images', name: '批量反推并生图' }] }),
     list: () => repo.list(),
+    pendingReviews: () => repo.pendingReviews(),
     get: (id) => { const w = repo.workflow(idNumber(id)); return { ...w, definition: adapters.normalizeDefinition(w.definition), runs: repo.history(w.id) }; },
     create(payload) {
       const directory = adapters.catalog(), textAdapter = directory.find((entry) => entry.nodeType === 'model')?.id, imageAdapter = directory.find((entry) => entry.nodeType === 'image.generate')?.id;
@@ -223,20 +240,32 @@ export function createWorkflowService({ repo, store, wiki, imageStore, execution
       return { ...r, definition: adapters.normalizeDefinition(r.definition), inputArtifacts: repo.inputArtifacts(id), rootInstances: rootInstances.map(present), instances: instances.map(present), nextCursor: instances.at(-1)?.id || after };
     },
     events(id, after) { if (!Number.isSafeInteger(after) || after < 0) throw workflowError('事件游标无效'); const events = repo.events(idNumber(id), after); return { events, cursor: events.at(-1)?.id || after }; },
-    batch(id, instanceId, offset = 0) {
+    batch(id, instanceId, offset = 0, filter = 'all') {
       id = idNumber(id); instanceId = idNumber(instanceId);
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000) throw workflowError('批次分页参数无效');
+      if (filter !== 'all' && !Object.values(batchFilters).includes(filter)) throw workflowError('批次筛选条件无效');
       const r = repo.run(id), parent = repo.instance(instanceId), n = r.definition.nodes.find((n) => n.id === parent.nodeId);
       if (parent.runId !== id || parent.scope !== 'root' || n?.type !== 'foreach') throw workflowError('循环实例不存在', 404);
       const all = repo.instances(id);
       const completedRows = parent.outputs.value ? nodes.readValue(parent.outputs.value) : [];
       let items;
-      try { items = loopItems(n, nodes.inputs(n, all.filter((i) => i.scope === 'root'), {}).items); } catch { return { items: [], total: 0, preparing: true }; }
-      const visibleInstances = all.filter((i) => i.context.parentInstanceId === parent.id && i.context.index >= offset && i.context.index < offset + 20);
-      const byInstance = repo.attemptsFor(visibleInstances.map((i) => i.id));
-      return { total: items.length, offset, items: items.slice(offset, offset + 20).map((value, localIndex) => {
-        const index = localIndex + offset, group = all.filter((i) => i.context.parentInstanceId === parent.id && i.context.index === index);
-        const state = !group.length && completedRows[index] ? completedRows[index].status : group.some((i) => i.state === 'unknown') ? 'unknown' : group.some((i) => i.state === 'waiting_review') ? 'waiting_review' : group.some((i) => ['pending', 'running'].includes(i.state)) || !group.length ? 'pending' : group.some((i) => ['failed', 'blocked'].includes(i.state)) ? 'failed' : group.some((i) => i.state === 'cancelled') ? 'cancelled' : 'succeeded';
+      const counts = { total: 0, done: 0, waiting: 0, failed: 0, skipped: 0, running: 0, queued: 0 };
+      try { items = loopItems(n, nodes.inputs(n, all.filter((i) => i.scope === 'root'), {}).items); } catch { return { items: [], total: 0, offset: 0, counts, preparing: true }; }
+      const groups = Map.groupBy(all.filter((i) => i.context.parentInstanceId === parent.id), (i) => i.context.index);
+      const reviewNodes = new Set(n.config.body.nodes.filter((node) => node.type === 'review').map((node) => node.id));
+      counts.total = items.length;
+      const matching = [];
+      for (const [index, value] of items.entries()) {
+        const group = groups.get(index) || [];
+        const state = batchItemState(group, completedRows[index], r.cancelled, reviewNodes);
+        const key = batchFilters[state];
+        counts[key === 'error' ? 'failed' : key]++;
+        if (filter === 'all' || key === filter) matching.push({ value, index, group, state });
+      }
+      offset = Math.min(offset, Math.max(0, Math.floor((matching.length - 1) / 20)) * 20);
+      const page = matching.slice(offset, offset + 20);
+      const byInstance = repo.attemptsFor(page.flatMap(({ group }) => group.map((i) => i.id)));
+      return { total: matching.length, offset, counts, items: page.map(({ value, index, group, state }) => {
         return { itemId: `${id}:${n.id}:${index}`, index, value, state, resultArtifacts: !group.length ? completedRows[index]?.outputs || {} : {}, instances: group.map((i) => ({ ...i, canRecover: canRecover(r, i, byInstance.get(i.id) || []), name: n.config.body.nodes.find((node) => node.id === i.nodeId)?.name, outputNames: outputNames(n.config.body.nodes.find((node) => node.id === i.nodeId), i.outputs), context: { index, parentInstanceId: parent.id }, attempts: byInstance.get(i.id) || [] })) };
       }) };
     },

@@ -1,17 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Plus, Square, ArrowUp, ShieldCheck, Folder, FolderOpen, PanelLeft, Monitor, ChevronRight, Check, CircleAlert, LoaderCircle, FileText, ImagePlus, Image, Copy } from 'lucide-react';
+import { Plus, Square, ArrowUp, ShieldCheck, Folder, FolderOpen, PanelLeft, Monitor, ChevronRight, ChevronDown, Check, CircleAlert, LoaderCircle, FileText, ImagePlus, Copy, RotateCcw, Pencil, BookPlus } from 'lucide-react';
 import { apiUrl, request } from '../../api.js';
 import { copyImageToClipboard } from '../../copyImage.js';
 import ContextMenu from '../../ui/ContextMenu.jsx';
 import WorkbenchMarkdown from './WorkbenchMarkdown.jsx';
 import WorkbenchImagePreview from './WorkbenchImagePreview.jsx';
+import WorkbenchImageEngine from './WorkbenchImageEngine.jsx';
+import WorkbenchImageTimeline from './WorkbenchImageTimeline.jsx';
 import WorkbenchFilePreview from './WorkbenchFilePreview.jsx';
 import AgentShell from '../../ui/AgentShell.jsx';
 import './workbench.css';
 import './workbenchSurface.css';
 import WorkbenchModelPicker from './WorkbenchModelPicker.jsx';
-import WorkbenchStart from './WorkbenchStart.jsx';
+import QwenChatParameters from './QwenChatParameters.jsx';
+import WorkbenchStart, { FirstContent } from './WorkbenchStart.jsx';
 import WorkbenchLibraryPicker from './WorkbenchLibraryPicker.jsx';
+import { createPromptMixerMemory } from './workbenchPromptMixerState.js';
 import WorkbenchSessionSearch from './WorkbenchSessionSearch.jsx';
 import UnreadResultDot from './UnreadResultDot.jsx';
 import WorkbenchApprovalPicker from './WorkbenchApprovalPicker.jsx';
@@ -20,12 +24,13 @@ import useWorkbenchDraft from './useWorkbenchDraft.js';
 import useWorkbenchModels from './useWorkbenchModels.js';
 import { preferredModel, rememberedModel, rememberModel } from './workbenchModelMemory.js';
 import { rememberedApprovalMode, rememberApprovalMode, hasRememberedApprovalMode } from './workbenchApprovalMemory.js';
+import { saveApprovalMode } from './saveApprovalMode.js';
 import { preferredProject, rememberedProject, rememberProject } from './workbenchProjectMemory.js';
-import { usesImageTask } from '../../../../shared/domain/agentWorkbench/contracts.js';
+import { imageRedrawCounts, usesImageTask } from '../../../../shared/domain/agentWorkbench/contracts.js';
 import useWorkbenchTextarea from './useWorkbenchTextarea.js';
 import WorkbenchResults, { CommandOutput } from './WorkbenchResults.jsx';
 import WorkbenchReasoning from './WorkbenchReasoning.jsx';
-import { maxWorkbenchAttachments, maxImageConversationReferences, attachmentError, attachmentKind, attachmentEvents, attachmentHeaders, libraryImageReference, readReferenceImage } from './workbenchAttachments.js';
+import { maxWorkbenchAttachments, imageReferenceLimit, attachmentError, attachmentKind, attachmentEvents, attachmentHeaders, libraryImageReference, readReferenceImage } from './workbenchAttachments.js';
 
 import { workbenchTimeline } from '../../../../shared/domain/agentWorkbench/events.js';
 import { activityTitle, commandState, imageTurnStatus } from './workbenchActivity.js';
@@ -33,6 +38,8 @@ import { applySessionNotice, applySessionNotices } from './sessionList.js';
 import { notifyDesktop } from './useSessionNotifications.js';
 import useVisibleResult, { resultElement } from './useVisibleResult.js';
 import { Button } from '../../ui/Button.jsx';
+import { Toast } from '../../ui/Toast.jsx';
+import Menu from '../../ui/Menu.jsx';
 
 const base = '/api/agent';
 const post = (route, value = {}) => request(base + route, { method: 'POST', body: JSON.stringify(value) });
@@ -238,41 +245,88 @@ function RawTurnGroups({ groups, turn }) {
   const lastActivity = groups.findLastIndex(group => group.activity);
   return groups.map((group, index) => group.activity ? <ExecutionGroup group={group} turnId={turn.id} live={active(turn.state) && index === lastActivity} key={group.key} /> : group.items[0].type === 'reasoning.delta' ? <WorkbenchReasoning item={group.items[0]} live={turn.state === 'running' && index === groups.length - 1} key={group.key} /> : <div className="workbench-event assistant" data-phase={group.items[0].data.phase} key={group.key}>{group.items[0].type === 'message.delta' ? <WorkbenchMarkdown>{group.items[0].data.text}</WorkbenchMarkdown> : <p role="alert">{group.items[0].data.error}</p>}</div>);
 }
-function Timeline({ turns, events, artifacts, sessionId, imageConversation, reuseDisabled, redraw, editRedraw, renderResults, onImageMenu }) {
+function groupImageTurns(turns) {
+  const groupsByTurn = new Map();
+  const groups = [];
+  for (const turn of turns) {
+    // Redraw request keys persist the source turn, including for existing conversations.
+    const sourceId = turn.input.redraw?.sourceTurnId ?? /^redraw-(\d+)-after-\d+$/.exec(turn.requestKey)?.[1];
+    let group = groupsByTurn.get(Number(sourceId));
+    if (!group || group[0].input.text !== turn.input.text) {
+      group = [];
+      groups.push(group);
+    }
+    group.push(turn);
+    groupsByTurn.set(turn.id, group);
+  }
+  return groups;
+}
+function Timeline({ turns, events, artifacts, sessionId, imageConversation, reuseDisabled, redraw, editRedraw, copyImageInput, busy, renderResults, onImageMenu, onPromptMenu }) {
   const [preview, setPreview] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
   const artifactUrl = id => apiUrl(`${base}/artifacts/${id}/content?sessionId=${sessionId}`);
-  return <div className="workbench-timeline" aria-label="执行时间线">
-    {turns.map(turn => {
-      const groups = workbenchTimeline(events, turn);
-      // Once a reply is done, keep that reply visible and fold the earlier thoughts and tool calls.
-      const answerAt = active(turn.state) ? -1 : groups.findLastIndex(group => !group.activity && group.items[0].type === 'message.delta');
-      const folded = answerAt > 0;
-      return <section className="workbench-turn" key={turn.id} data-turn-id={turn.id}>
-        <div className="workbench-message user">
-          {!!turn.input.artifactIds?.length && <div className="workbench-message-references">{turn.input.artifactIds.map(id => {
-            const artifact = artifacts.find(item => item.id === id);
-            return artifact?.type !== 'image' ? <FileReference key={id} artifact={artifact} id={id} href={artifactUrl(id)} onPreview={setFilePreview} /> : <button type="button" key={id} aria-label="查看参考图" onContextMenu={event => onImageMenu(event, artifact)} onClick={() => setPreview(artifact)}><img loading="lazy" src={artifactUrl(id)} alt="本轮参考图" /></button>;
-          })}</div>}
-          <p>{turn.input.text}</p>
-        </div>
+  const turnGroups = imageConversation ? groupImageTurns(turns) : turns.map(turn => [turn]);
+  const imageOrder = new Map();
+  if (imageConversation) {
+    for (const artifact of artifacts) {
+      if (artifact.type === 'image' && artifact.turnId) imageOrder.set(artifact.turnId, Math.min(imageOrder.get(artifact.turnId) ?? Infinity, artifact.id));
+    }
+  }
+  const sessionBusy = turns.some(turn => active(turn.state));
+  function renderTurn(turn, input) {
+    const groups = workbenchTimeline(events, turn);
+    // Once a reply is done, keep that reply visible and fold the earlier thoughts and tool calls.
+    const answerAt = active(turn.state) ? -1 : groups.findLastIndex(group => !group.activity && group.items[0].type === 'message.delta');
+    const folded = answerAt > 0;
+    const showConversation = input || turn.state !== 'completed' || !imageOrder.has(turn.id);
+    return <div key={turn.id} data-turn-id={turn.id}>
+      {input}
+      {showConversation && <>
         {folded && <ProcessFold turn={turn} groups={groups.slice(0, answerAt)} />}
         <TurnGroups groups={folded ? groups.slice(answerAt) : groups} turn={turn} />
-        {turn.data?.imageTaskId && turn.state === 'failed' && turn.data.error && <p role="alert">{turn.data.error}</p>}
-        {renderResults(turn)}
-        {imageConversation && !active(turn.state) && <div className="workbench-redraw" role="group" aria-label="复用本轮输入">
-          <Button size="sm" disabled={reuseDisabled} onClick={() => redraw(turn)} title="用本轮的提示词和参考图再生成一张">再抽一张</Button>
-          <Button size="sm" disabled={reuseDisabled} onClick={() => editRedraw(turn)} title="把本轮的提示词和参考图放回输入框">改一下再抽</Button>
-        </div>}
-        <TurnStatus turn={turn} groups={groups} events={events} imageConversation={imageConversation} />
-        <WorkbenchChanges turn={turn} sessionBusy={turns.some(turn => active(turn.state))} revision={events.filter(event => event.turnId === turn.id && ['file.changed', 'file.native_diff', 'engine.diff', 'workspace.changed'].includes(event.type)).at(-1)?.seq || 0} />
+      </>}
+      {turn.data?.imageTaskId && turn.state === 'failed' && turn.data.error && <p role="alert">{turn.data.error}</p>}
+      {renderResults(turn, !imageConversation && turn.state === 'completed' && answerAt >= 0)}
+      <TurnStatus turn={turn} groups={groups} events={events} imageConversation={imageConversation} />
+      <WorkbenchChanges turn={turn} sessionBusy={sessionBusy} revision={events.filter(event => event.turnId === turn.id && ['file.changed', 'file.native_diff', 'engine.diff', 'workspace.changed'].includes(event.type)).at(-1)?.seq || 0} />
+    </div>;
+  }
+  return <div className="workbench-timeline" aria-label="执行时间线">
+    {turnGroups.map(([turn, ...redraws]) => {
+      const generating = active(turn.state) || redraws.some(attempt => active(attempt.state));
+      redraws.sort((a, b) => (imageOrder.get(a.id) ?? Infinity) - (imageOrder.get(b.id) ?? Infinity) || a.id - b.id);
+      return <section className="workbench-turn" key={turn.id}>
+        {renderTurn(turn, <>
+          <div className="workbench-message user">
+            {!!turn.input.artifactIds?.length && <div className="workbench-message-references">{turn.input.artifactIds.map(id => {
+              const artifact = artifacts.find(item => item.id === id);
+              return artifact?.type !== 'image' ? <FileReference key={id} artifact={artifact} id={id} href={artifactUrl(id)} onPreview={setFilePreview} /> : <button type="button" key={id} aria-label="查看参考图" onContextMenu={event => onImageMenu(event, artifact)} onClick={() => setPreview(artifact)}><img loading="lazy" src={artifactUrl(id)} alt="本轮参考图" /></button>;
+            })}</div>}
+            <p onContextMenu={imageConversation ? event => onPromptMenu(event, turn.input.text) : undefined}>{turn.input.text}</p>
+          </div>
+          {imageConversation && (!generating || copyImageInput) && <div className="workbench-redraw" role="group" aria-label="复用本轮输入">
+            {generating
+              ? <Button size="sm" variant="ghost" icon={Copy} disabled={busy} onClick={() => copyImageInput(turn.input.text, turn.input.artifactIds, turn.input.qwenParameters)}>用这组输入新建对话</Button>
+              : <>
+                <Button size="sm" variant="ghost" icon={RotateCcw} disabled={reuseDisabled} onClick={() => redraw(turn)} title="用本轮的提示词和参考图再生成一张">再抽一张</Button>
+                <Menu size="sm" label="选择抽图张数" icon={ChevronDown} disabled={reuseDisabled} items={imageRedrawCounts.slice(1).map(count => ({
+                  label: `再抽 ${count} 张`, disabled: reuseDisabled, onSelect: () => redraw(turn, count),
+                }))} />
+                <Button size="sm" variant="ghost" icon={Pencil} disabled={reuseDisabled} onClick={() => editRedraw(turn)}>改一下再抽</Button>
+                {copyImageInput && <Menu size="sm" label="更多输入操作" icon={ChevronDown} items={[
+                  { label: '用这组输入新建对话', icon: Copy, disabled: busy, onSelect: () => copyImageInput(turn.input.text, turn.input.artifactIds, turn.input.qwenParameters) },
+                ]} />}
+              </>}
+          </div>}
+        </>)}
+        {redraws.map(attempt => renderTurn(attempt))}
       </section>;
     })}
     {preview && <WorkbenchImagePreview title="参考图" closeLabel="关闭参考图" src={artifactUrl(preview.id)} alt="本轮参考图" dimensions={preview.metadata} onContextMenu={event => onImageMenu(event, preview)} onClose={() => setPreview(null)} />}
     {filePreview && <WorkbenchFilePreview file={filePreview} onClose={() => setFilePreview(null)} />}
   </div>;
 }
-export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread }) {
+export default function AgentWorkbench({ spaces, spaceId, onSaved, firstContent, onOpen, sessionStream, unread }) {
   const [status, setStatus] = useState(null), [sessions, setSessions] = useState([]), [projects, setProjects] = useState([]), [openProjects, setOpenProjects] = useState(() => readStoredSet(OPEN_PROJECTS_KEY) || new Set()), [expandedThreads, setExpandedThreads] = useState(() => readStoredSet(EXPANDED_THREADS_KEY) || new Set()), [selected, setSelected] = useState(null), [detail, setDetail] = useState(null), [events, setEvents] = useState([]);
   const [settings, setSettings] = useState(() => {
     const project = rememberedProject();
@@ -281,13 +335,31 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
   const modelPinned = useRef(Boolean(rememberedModel('grok-build')));
   const projectPinned = useRef(false);
   const [startMode, setStartMode] = useState('chat');
-  const [imageMenu, setImageMenu] = useState(null);
+  const lastImageDraft = useRef('image');
+  const [contextMenu, setContextMenu] = useState(null);
+  const [savedPrompt, setSavedPrompt] = useState(null);
+  useEffect(() => {
+    if (!savedPrompt) return;
+    const timer = setTimeout(() => setSavedPrompt(null), 4000);
+    return () => clearTimeout(timer);
+  }, [savedPrompt]);
   const [searchTarget, setSearchTarget] = useState(null);
   const [newDrafts, setNewDrafts] = useState({ chat: { text: '', files: [] }, image: { text: '', files: [] } });
   const newDraft = newDrafts[startMode];
+  const mixerMemories = useRef(new Map());
+  const mixerKey = selected || newDraft?.mixerKey || startMode;
+  if (!mixerMemories.current.has(mixerKey)) mixerMemories.current.set(mixerKey, createPromptMixerMemory());
+  const mixerMemory = mixerMemories.current.get(mixerKey);
   const imageEngines = status?.imageEngines || [];
+  const imageEngineLabel = id => imageEngines.find(engine => engine.id === id)?.label || id;
   const imageEngine = newDraft.engine || newDrafts.image.engine || imageEngines[0]?.id;
   const { catalog: modelCatalog, load: loadEngineModels, connectAntigravity: connectAntigravityAccount } = useWorkbenchModels(status?.engines, status?.agentWorkbenchEnabled);
+  const refinerCodex = useWorkbenchModels(status?.engines.filter(engine => engine.id === 'codex-cli'),
+    status?.separateRefinerCli && status.agentWorkbenchEnabled, true);
+  const refinerModels = { engines: (status?.engines || []).filter(({ id }) => id === 'codex-cli' || id === 'grok-build'),
+    catalog: status?.separateRefinerCli ? { ...modelCatalog, 'codex-cli': refinerCodex.catalog['codex-cli'] } : modelCatalog,
+    defaultModel: status?.promptRefinerDefault,
+    load: (engine, retry) => status?.separateRefinerCli && engine === 'codex-cli' ? refinerCodex.load(engine, retry) : loadEngineModels(engine, retry) };
   const models = modelCatalog[settings.engine]?.models || [];
   useEffect(() => {
     const value = modelCatalog[settings.engine];
@@ -299,6 +371,28 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
     });
   }, [modelCatalog, settings.engine]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [railOpen, setRailOpen] = useState(false);
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+  const railButton = useRef(null);
+  const newChatButton = useRef(null);
+  const showSessions = narrow ? railOpen : !sessionsCollapsed;
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 900px)');
+    const update = () => { setNarrow(media.matches); setRailOpen(false); };
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  useEffect(() => {
+    if (!railOpen) return;
+    newChatButton.current?.focus({ preventScroll: true });
+    const dismiss = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      setRailOpen(false);
+      railButton.current?.focus();
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [railOpen]);
   const fileInput = useRef(null), scroll = useRef(null), follows = useRef(true), sending = useRef(false), detailLoad = useRef(0), sessionTitle = useRef('任务'), sessionNotices = useRef(new Map());
   sessionTitle.current = detail?.session?.data?.title || '任务';
   const editor = useWorkbenchDraft(selected, setError), draft = editor.value?.text || '';
@@ -344,9 +438,35 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
       return next;
     });
   };
+  useEffect(() => {
+    let current = 0;
+    async function readStatus(event) {
+      const sequence = ++current;
+      try {
+        const next = event.detail || await request(base + '/status');
+        if (sequence === current) setStatus(next);
+      } catch (failure) { if (sequence === current) setError(failure.message); }
+    }
+    window.addEventListener('jiva-workbench-settings-changed', readStatus);
+    // Another local window can save defaults while this workbench is in the background.
+    window.addEventListener('focus', readStatus);
+    return () => {
+      current++;
+      window.removeEventListener('jiva-workbench-settings-changed', readStatus);
+      window.removeEventListener('focus', readStatus);
+    };
+  }, []);
   function choose(id, mode = 'chat', turnId = null) {
-    setImageMenu(null);
-    setSelected(id); setStartMode(mode); setRailOpen(false); setError('');
+    let nextMode = mode;
+    if (mode === 'image') {
+      const pending = [lastImageDraft.current, 'copy', 'reference'].find(key => newDrafts[key]?.files.length || newDrafts[key]?.text.trim());
+      nextMode = pending || 'image';
+    }
+    if (nextMode !== 'chat') lastImageDraft.current = nextMode;
+    setContextMenu(null);
+    setSelected(id);
+    setStartMode(nextMode);
+    setRailOpen(false); setError('');
     setSearchTarget(turnId ? { sessionId: id, turnId } : null);
     follows.current = !turnId;
     if (!id && mode === 'chat') setSettings(previous => ({ ...previous, model: preferredModel(previous.engine, { current: modelPinned.current ? previous.model : '', models: modelCatalog[previous.engine]?.models || [], sessionModel: sessions.find(session => session.purpose !== 'workflow' && !session.data.imageConversation && session.engine === previous.engine)?.data?.model || '', defaultModel: modelCatalog[previous.engine]?.defaultModel || previous.model }) }));
@@ -359,7 +479,8 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
     if (busy) { setError('请等待当前操作完成后再添加附件'); return; }
     if (startMode !== 'chat') {
       if (files.some(file => attachmentKind(file) !== 'image')) { setError('生图对话只接受图片附件'); return; }
-      if (imageEngine !== 'grok-build' && newDraft.files.length + files.length > maxImageConversationReferences) { setError(`参考图最多 ${maxImageConversationReferences} 张`); return; }
+      const limit = imageReferenceLimit(imageEngine);
+      if (newDraft.files.length + files.length > limit) { setError(`参考图最多 ${limit} 张`); return; }
     }
     const problem = attachmentError(files, newDraft.files.length);
     if (problem) { setError(problem); return; }
@@ -381,14 +502,14 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
       const artifactId = Number(query.get('referenceArtifact')), sourceSession = Number(query.get('sourceSession'));
       if (Number.isSafeInteger(artifactId) && artifactId > 0 && Number.isSafeInteger(sourceSession) && sourceSession > 0) {
         const original = `${base}/artifacts/${artifactId}/content?sessionId=${sourceSession}`;
-        setNewDrafts(current => ({ ...current, reference: { text: '', engine: 'grok-build', files: [{ key: original, original, artifactId }] } }));
+        setNewDrafts(current => ({ ...current, reference: { mixerKey: original, text: '', engine: 'grok-build', files: [{ key: original, original, artifactId }] } }));
         choose(null, 'reference');
         return;
       }
       const imageId = Number(query.get('referenceImage')), spaceId = Number(query.get('spaceId'));
       if (Number.isSafeInteger(imageId) && imageId > 0 && Number.isSafeInteger(spaceId) && spaceId > 0) {
         const original = `/api/elements/${imageId}/image?spaceId=${spaceId}`;
-        setNewDrafts(current => ({ ...current, reference: { text: '', files: [{ key: original, original, imageId }] } }));
+        setNewDrafts(current => ({ ...current, reference: { mixerKey: original, text: '', files: [{ key: original, original, imageId }] } }));
         choose(null, 'reference');
         return;
       }
@@ -465,7 +586,7 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
       else turn.scrollIntoView({ block: 'start' });
       setSearchTarget(null);
     }
-  }, [searchTarget, detail?.session.id, events]);
+  }, [searchTarget, detail?.session.id, detail?.turns, events]);
   useEffect(() => { if (!searchTarget && follows.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [events, detail?.turns.length, selected, searchTarget]);
   const unreadResult = unread.get(selected);
   useVisibleResult(scroll, unreadResult, detail, unreadResult && status?.agentWorkbenchEnabled && !railOpen &&
@@ -549,24 +670,28 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
         } catch (error) { uploadError = error; break; }
       }
       if (text.trim() || attachments.length) {
-        const saved = await request(`${base}/sessions/${session.id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: value.draft.revision, text, attachments }) });
+        const saved = await request(`${base}/sessions/${session.id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: value.draft.revision, text, attachments, qwenParameters: session.engine === 'comfyui-qwen' ? newDraft.qwenParameters : undefined }) });
         value = { ...value, draft: saved };
       }
-      updateNewDraft({ text: '', files: [] });
+      if (startMode !== 'chat') {
+        mixerMemories.current.set(session.id, mixerMemory);
+        mixerMemories.current.delete(mixerKey);
+      }
+      updateNewDraft({ text: '', files: [], qwenParameters: undefined });
       editor.hydrate(session.id, value.draft); choose(session.id);
       await refresh();
       if (uploadError) throw new Error(`${uploadError.message}。任务和成功上传的附件已保存，请重新添加失败及尚未上传的文件。`);
       if (value.draft.text.trim()) {
-        await post(`/sessions/${session.id}/turns`, { text: value.draft.text, artifactIds: value.draft.attachments, requestKey: value.draft.requestKey });
+        await post(`/sessions/${session.id}/turns`, { text: value.draft.text, artifactIds: value.draft.attachments, qwenParameters: value.draft.qwenParameters, requestKey: value.draft.requestKey });
         const latest = await request(`${base}/sessions/${session.id}`); editor.submitted(session.id, latest.draft); applyDetail(latest);
       }
     });
   }
   async function send(event) {
-    event.preventDefault(); if (!draft.trim() || current || busy) return;
+    event.preventDefault(); if (!draft.trim() || current || busy || missingReference) return;
     await action(async () => {
       const saved = await editor.flush(selected);
-      await post(`/sessions/${selected}/turns`, { text: saved.text, artifactIds: saved.attachments, requestKey: saved.requestKey, freshImageContext: saved.freshImageContext });
+      await post(`/sessions/${selected}/turns`, { text: saved.text, artifactIds: saved.attachments, qwenParameters: saved.qwenParameters, requestKey: saved.requestKey, freshImageContext: saved.freshImageContext });
       const value = await request(`${base}/sessions/${selected}`);
       editor.submitted(selected, value.draft); applyDetail(value); follows.current = true;
     });
@@ -578,6 +703,21 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
     if (token === detailLoad.current) applyDetail(value);
     return value;
   };
+  function changeSessionApprovalMode(mode) {
+    return action(async () => {
+      const saved = await saveApprovalMode({
+        session: detail.session, turn: current, mode, reload: reloadDetail,
+        save: revision => request(`${base}/sessions/${selected}/policy`, {
+          method: 'PUT', body: JSON.stringify({ revision, approvalMode: mode }),
+        }),
+      });
+      rememberApprovalMode(saved.engine, saved.policy?.approvalMode);
+      detailLoad.current += 1;
+      setDetail(previous => previous?.session.id === saved.id ? { ...previous, session: saved } : previous);
+      setSessions(previous => previous.map(item => item.id === saved.id ? saved : item));
+      await reloadDetail();
+    });
+  }
   // Grok forwards image blocks even though its ACP flag says otherwise; other
   // engines that reported no image input must not get a turn that fails later.
   const imagesUnsupported = Boolean(detail && detail.session.engine !== 'grok-build' && detail.session.capabilities?.images === false);
@@ -586,26 +726,63 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
     if (!imageConversation || !artifact || !imageEngines.length) return;
     event.preventDefault();
     event.stopPropagation();
-    setImageMenu({ x: event.clientX, y: event.clientY, dialog: event.target.closest('dialog[open]'), artifact, sessionId: detail.session.id });
+    setContextMenu({ x: event.clientX, y: event.clientY, dialog: event.target.closest('dialog[open]'), artifact, sessionId: detail.session.id });
+  }
+  function openPromptMenu(event, prompt) {
+    const selection = window.getSelection();
+    let text = prompt;
+    if (selection?.rangeCount && !selection.isCollapsed) {
+      const range = selection.getRangeAt(0);
+      if (event.currentTarget.contains(range.commonAncestorContainer)) text = range.toString();
+      else if (range.intersectsNode(event.currentTarget)) return;
+    }
+    if (!text.trim()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu({ x: event.clientX, y: event.clientY, text });
+  }
+  function savePrompt(text) {
+    setContextMenu(null);
+    setSavedPrompt(null);
+    return action(async () => {
+      const element = await request(`/api/elements?spaceId=${spaceId}`, { method: 'POST', body: JSON.stringify({ body: text }) });
+      setSavedPrompt(element);
+      onSaved();
+    });
   }
   const taskImage = imageConversation && usesImageTask(detail.session.engine);
   const imageTurnRunning = Boolean(taskImage && current);
+  function copyImageInput(text, artifactIds = [], qwenParameters) {
+    const source = detail.session;
+    const files = artifactIds.map(artifactId => {
+      const path = `${base}/artifacts/${artifactId}`, query = `?sessionId=${source.id}`;
+      const name = detail.artifacts?.find(item => item.id === artifactId)?.metadata?.filename;
+      return { key: artifactId, artifactId, name, original: path + '/content' + query, thumbnail: path + '/thumbnail' + query };
+    });
+    const engine = imageEngines.some(item => item.id === source.engine) ? source.engine : imageEngines[0].id;
+    mixerMemories.current.delete('copy');
+    setNewDrafts(previous => ({ ...previous, copy: { text, files, engine, qwenParameters } }));
+    choose(null, 'copy');
+  }
   function editRedraw(turn) {
-    editor.update({ text: turn.input.text, attachments: [...(turn.input.artifactIds || [])], freshImageContext: detail.session.engine === 'codex-cli' });
+    editor.update({ text: turn.input.text, attachments: [...(turn.input.artifactIds || [])], ...(qwen && { qwenParameters: turn.input.qwenParameters || {} }), freshImageContext: detail.session.engine === 'codex-cli' });
     focusTextarea();
   }
-  function redraw(turn) {
+  function redraw(turn, count = 1) {
     return action(async () => {
       if (editor.value.saved !== editor.value.edit) await editor.flush(selected);
-      // Repeated clicks from the same history snapshot represent one new draw.
-      const requestKey = `redraw-${turn.id}-after-${detail.turns.at(-1).id}`;
-      await post(`/sessions/${selected}/turns`, { text: turn.input.text, artifactIds: turn.input.artifactIds || [], freshImageContext: detail.session.engine === 'codex-cli', requestKey });
-      follows.current = true;
+      // Resubmitting the same selection from the same history snapshot is idempotent.
+      const requestKey = `redraw-${turn.id}-after-${detail.turns.at(-1).id}-count-${count}`;
+      const { turns } = await post(`/sessions/${selected}/image-redraws`, { sourceTurnId: turn.id, count, requestKey });
+      follows.current = false;
+      setSearchTarget({ sessionId: selected, turnId: turns[0].id });
       await reloadDetail();
     });
   }
-  const attachmentLimit = imageConversation && detail.session.engine !== 'grok-build' ? maxImageConversationReferences : maxWorkbenchAttachments;
-  const sendLabel = taskImage ? (editor.value?.attachments.length ? '修改图片' : '生成图片') : '发送';
+  const qwen = imageConversation && detail.session.engine === 'comfyui-qwen';
+  const missingReference = qwen && !editor.value?.attachments.length;
+  const attachmentLimit = imageConversation ? imageReferenceLimit(detail.session.engine) : maxWorkbenchAttachments;
+  const sendLabel = taskImage ? (qwen || editor.value?.attachments.length ? '修改图片' : '生成图片') : '发送';
   async function appendAttachment(file, onAdded) {
     if (editor.value.attachments.length >= attachmentLimit) throw new Error(`附件最多 ${attachmentLimit} 个`);
     const artifact = await request(`${base}/sessions/${selected}/attachments`, { method: 'POST', headers: attachmentHeaders(file), body: file });
@@ -637,6 +814,13 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
       for (const file of files) await appendAttachment(file);
     });
   }
+  function removeSource(sourceId) {
+    return action(async () => {
+      const saved = await editor.flush(selected);
+      const value = await request(`${base}/sessions/${selected}/wiki-sources/${sourceId}`, { method: 'DELETE', body: JSON.stringify({ revision: saved.revision }) });
+      applyDetail(value);
+    });
+  }
   const stop = () => action(async () => { await post(`/turns/${current.id}/cancel`); await reloadDetail(); });
   useEffect(() => {
     const id = detail?.workspace?.kind === 'project' ? detail.workspace.id : null;
@@ -645,56 +829,84 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
   }, [detail?.session?.id]);
   const chats = sessions.filter(session => session.purpose !== 'workflow');
   const composingImage = !selected && startMode !== 'chat';
+  const imageMenu = contextMenu?.artifact ? contextMenu : null;
   const referenceProblem = imageMenu && attachmentError([{ type: imageMenu.artifact.mimeType, size: imageMenu.artifact.byteSize }]);
   return <main aria-label="Agent 工作台" className="wiki-main workbench-page" data-c-surface="workbench">
     {error && <p role="alert" className="workbench-error">{error}</p>}
-    {imageMenu && <ContextMenu menu={imageMenu} label="会话图片菜单" onClose={() => setImageMenu(null)}>
+    {savedPrompt && <div className="toast-region"><Toast onClose={() => setSavedPrompt(null)}>已存进内容库</Toast></div>}
+    {contextMenu?.text && <ContextMenu menu={contextMenu} label="提示词菜单" onClose={() => setContextMenu(null)}>
+      <button type="button" role="menuitem" onClick={() => {
+        setContextMenu(null);
+        void navigator.clipboard.writeText(contextMenu.text).catch(error => setError(`复制失败：${error.message}`));
+      }}><Copy size={16} />复制</button>
+      <button type="button" role="menuitem" disabled={busy || !spaceId} onClick={() => savePrompt(contextMenu.text)}><BookPlus size={16} />存进内容库</button>
+    </ContextMenu>}
+    {imageMenu && <ContextMenu menu={imageMenu} label="会话图片菜单" onClose={() => setContextMenu(null)}>
       <button type="button" role="menuitem" disabled={busy || Boolean(referenceProblem)} title={referenceProblem || undefined} onClick={() => {
         window.location.hash = `workbench?referenceArtifact=${imageMenu.artifact.id}&sourceSession=${imageMenu.sessionId}`;
-        setImageMenu(null);
+        setContextMenu(null);
       }}><ImagePlus size={16} />用此图生图…</button>
       <button type="button" role="menuitem" onClick={() => {
-        setImageMenu(null);
+        setContextMenu(null);
         void copyImageToClipboard(apiUrl(`${base}/artifacts/${imageMenu.artifact.id}/content?sessionId=${imageMenu.sessionId}`)).catch(error => setError(`复制失败：${error.message}`));
       }}><Copy size={16} />复制图片</button>
     </ContextMenu>}
-    <AgentShell className={`workbench-layout${railOpen ? " rail-open" : ""}`} sessionsClassName="workbench-sessions" sessionsLabel="工作台会话"
+    <AgentShell className={`workbench-layout${railOpen ? " rail-open" : ""}${sessionsCollapsed ? " sessions-collapsed" : ""}`} sessionsClassName="workbench-sessions" sessionsLabel="工作台会话"
       header={<>
       <header className="workbench-topbar">
-        <button className="icon-only workbench-rail-toggle" aria-label="切换会话列表" disabled={!status} aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}><PanelLeft size={18} /></button>
-        <div className="workbench-topbar-title"><strong>{composingImage ? '新建生图对话' : detail?.session.data.title || '新任务'}</strong>{imageConversation ? <span><Image size={13} />{imageEngines.find(engine => engine.id === detail.session.engine)?.label || detail.session.engine}</span> : !composingImage && detail && <span title={detail.workspace.path}><FolderOpen size={13} />{projectLabel(detail.workspace)}</span>}</div>
+        {status?.agentWorkbenchEnabled && <button ref={railButton} className="icon-only workbench-rail-toggle" aria-label="切换会话列表"
+          title={showSessions ? '收起会话列表' : '展开会话列表'} aria-expanded={showSessions}
+          onClick={() => narrow ? setRailOpen(!railOpen) : setSessionsCollapsed(!sessionsCollapsed)}><PanelLeft size={18} /></button>}
+        <div className="workbench-topbar-title">
+          <strong>{composingImage ? '新建生图对话' : detail?.session.data.title || '新任务'}</strong>
+          {imageConversation ? <WorkbenchImageEngine engine={detail.session.engine} label={imageEngineLabel(detail.session.engine)} />
+            : !composingImage && detail && <span className="workbench-topbar-project" title={detail.workspace.path}><FolderOpen size={13} />{projectLabel(detail.workspace)}</span>}
+        </div>
+        {status?.agentWorkbenchEnabled && !showSessions && (selected || composingImage || imageEngines.length > 0) &&
+          <button type="button" className="text-button workbench-quick-mode" disabled={busy}
+            onClick={() => choose(null, selected || composingImage ? 'chat' : 'image')}>
+            {selected || composingImage ? <><Plus size={16} />新对话</> : <><ImagePlus size={16} />生图</>}
+          </button>}
       </header>
+      {railOpen && <button type="button" className="workbench-rail-backdrop" aria-label="关闭会话列表" onClick={() => {
+        setRailOpen(false);
+        railButton.current?.focus();
+      }} />}
       </>}
       sessions={status?.agentWorkbenchEnabled && <>
-        <button className="workbench-new-chat" onClick={() => choose(null)} disabled={busy}><Plus size={17} />新建会话</button>
-        {imageEngines.length > 0 && <button type="button" className="workbench-new-chat" onClick={() => choose(null, 'image')} disabled={busy}><ImagePlus size={17} />新建生图对话</button>}
-        <WorkbenchSessionSearch selected={selected} busy={busy} unread={unread} onSelect={(id, turnId) => choose(id, 'chat', turnId)}>
-          {projects.length > 0 && <p className="workbench-rail-title">项目</p>}
-          {projects.map(project => {
-            const threads = chats.filter(session => session.workspaceId === project.id);
-            const open = openProjects.has(project.id);
-            const shown = expandedThreads.has(project.id) ? threads : threads.slice(0, 5);
-            return <div className="workbench-project-group" key={project.id}>
-              <button type="button" className="workbench-project" aria-expanded={open} aria-current={!selected && settings.projectId === project.id ? 'true' : undefined} disabled={busy} onClick={() => chooseProject(project)}>{open ? <FolderOpen size={15} /> : <Folder size={15} />}<span className="workbench-thread-label">{project.name}</span></button>
+        <div className="workbench-rail-heading">
+          <h2>工作台会话</h2>
+          <WorkbenchSessionSearch sessions={chats} projects={projects} selected={selected} busy={busy} unread={unread}
+            canCreateImage={imageEngines.length > 0} onChoose={choose} />
+        </div>
+        <button ref={newChatButton} className="workbench-new-chat" aria-current={!selected && !composingImage ? 'page' : undefined} onClick={() => choose(null)} disabled={busy}><Plus size={17} />新建会话</button>
+        {imageEngines.length > 0 && <button type="button" className="workbench-new-chat" aria-current={composingImage ? 'page' : undefined} onClick={() => choose(null, 'image')} disabled={busy}><ImagePlus size={17} />新建生图对话</button>}
+        <WorkbenchImageTimeline engineLabel={imageEngineLabel} busy={busy} onChoose={choose} />
+        {projects.length > 0 && <p className="workbench-rail-title">项目</p>}
+        {projects.map(project => {
+          const threads = chats.filter(session => session.workspaceId === project.id);
+          const open = openProjects.has(project.id);
+          const shown = expandedThreads.has(project.id) ? threads : threads.slice(0, 5);
+          return <div className="workbench-project-group" key={project.id}>
+            <button type="button" className="workbench-project" aria-expanded={open} aria-current={!selected && settings.projectId === project.id ? 'true' : undefined} disabled={busy} onClick={() => chooseProject(project)}>{open ? <FolderOpen size={15} /> : <Folder size={15} />}<span className="workbench-thread-label">{project.name}</span></button>
             {open && shown.map(session => <button type="button" className="workbench-thread" key={session.id} aria-current={selected === session.id ? 'page' : undefined} disabled={busy} onClick={() => choose(session.id)}><span className="workbench-thread-label">{session.data.title}</span>{unread.has(session.id) && <UnreadResultDot />}<SessionStatus state={session.state} /></button>)}
-              {open && threads.length > shown.length && <button type="button" className="workbench-more" disabled={busy} onClick={() => setExpandedThreads(current => { const next = new Set(current).add(project.id); writeStoredSet(EXPANDED_THREADS_KEY, next); return next; })}>展开显示</button>}
-            </div>;
-          })}
-          <p className="workbench-rail-title">最近</p>
-        {chats.map(session => <button type="button" className="workbench-recent" key={session.id} aria-current={selected === session.id ? 'page' : undefined} disabled={busy} onClick={() => choose(session.id)}>{session.data.imageConversation && <Image size={15} aria-label="生图对话" />}<span className="workbench-thread-label">{session.data.title}</span>{unread.has(session.id) && <UnreadResultDot />}<SessionStatus state={session.state} /></button>)}
-          {!chats.length && <p className="workbench-muted">首次发送后，会话会保存在这里。</p>}
-        </WorkbenchSessionSearch>
+            {open && threads.length > shown.length && <button type="button" className="workbench-more" disabled={busy} onClick={() => setExpandedThreads(current => { const next = new Set(current).add(project.id); writeStoredSet(EXPANDED_THREADS_KEY, next); return next; })}>展开显示</button>}
+          </div>;
+        })}
+        <p className="workbench-rail-title">最近</p>
+        {chats.map(session => <button type="button" className="workbench-recent" key={session.id} aria-current={selected === session.id ? 'page' : undefined} disabled={busy} onClick={() => choose(session.id)}>{session.data.imageConversation && <WorkbenchImageEngine engine={session.engine} label={imageEngineLabel(session.engine)} iconOnly />}<span className="workbench-thread-label">{session.data.title}</span>{unread.has(session.id) && <UnreadResultDot />}<SessionStatus state={session.state} /></button>)}
+        {!chats.length && <p className="workbench-muted">首次发送后，会话会保存在这里。</p>}
       </>}>
-    {!status ? <p className="workbench-conversation" role="status">正在加载工作台…</p> : !status.agentWorkbenchEnabled ? <section className="workbench-empty"><h2>启用 Agent 工作台</h2><p>项目需要先确认信任；文件写入和命令逐次审批。已批准的命令使用当前用户权限运行。</p><button onClick={() => action(async () => { await request(base + '/settings', { method: 'PUT', body: JSON.stringify({ agentWorkbenchEnabled: true }) }); await refresh(); })} disabled={busy}>启用工作台</button></section> : <>
-      <section className="workbench-conversation">
-        {!selected ? <WorkbenchStart key={startMode} spaceId={spaceId} addLibraryImages={addPendingLibraryImages} imageConversation={composingImage} imageEngine={imageEngine} imageEngines={imageEngines} selectImageEngine={engine => updateNewDraft({ engine })} settings={settings} change={change} projects={projects} engines={status.engines} models={models} modelState={modelCatalog[settings.engine]} retryModels={() => loadEngineModels(settings.engine, true)} text={newDraft.text} setText={text => updateNewDraft({ text })} busy={busy} create={create} createProject={createProject} selectEngine={selectEngine} loadModels={loadModels} connectAntigravity={connectAntigravity} files={newDraft.files} addFiles={addPendingAttachments} removeFile={removePendingAttachment} /> : !detail ? <p role="status">正在打开会话…</p> : <>
+    {!status ? <p className="workbench-conversation" role="status">正在加载工作台…</p> : !status.agentWorkbenchEnabled ? <section className="workbench-empty"><h2>启用 Agent 工作台</h2><p>项目需要先确认信任；文件写入和命令逐次审批。已批准的命令使用当前用户权限运行。</p><button onClick={() => action(async () => { await request(base + '/settings', { method: 'PUT', body: JSON.stringify({ agentWorkbenchEnabled: true }) }); await refresh(); })} disabled={busy}>启用工作台</button><FirstContent onAdd={firstContent} busy={busy} /></section> : <>
+      <section className="workbench-conversation" inert={railOpen || undefined}>
+        {!selected ? <WorkbenchStart parameterControl={<QwenChatParameters key={startMode} value={newDraft.qwenParameters} onChange={qwenParameters => updateNewDraft({ qwenParameters })} disabled={busy} />} refinerModels={refinerModels} mixerMemory={mixerMemory} firstContent={firstContent} key={startMode} spaceId={spaceId} addLibraryImages={addPendingLibraryImages} imageConversation={composingImage} imageEngine={imageEngine} imageEngines={imageEngines} selectImageEngine={engine => updateNewDraft({ engine })} settings={settings} change={change} projects={projects} engines={status.engines} models={models} modelState={modelCatalog[settings.engine]} retryModels={() => loadEngineModels(settings.engine, true)} text={newDraft.text} setText={text => updateNewDraft({ text })} busy={busy} create={create} createProject={createProject} selectEngine={selectEngine} loadModels={loadModels} connectAntigravity={connectAntigravity} files={newDraft.files} addFiles={addPendingAttachments} removeFile={removePendingAttachment} /> : !detail ? <p role="status">正在打开会话…</p> : <>
 
           <div className="workbench-session-grid">
             <div className="workbench-chat-column">
               <div className="workbench-scroll" ref={scroll} onScroll={event => { const el = event.currentTarget; follows.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-                {!!detail.session.data.wikiSources?.length && <div className="workbench-wiki-sources" role="group" aria-label="引用资料"><span>引用资料</span>{detail.session.data.wikiSources.map(source => <button type="button" key={source.id} title={source.label} onClick={() => onOpen(source.id)}>{source.label}</button>)}</div>}
+                {!!detail.session.data.wikiSources?.length && <div className="workbench-wiki-sources" role="group" aria-label="引用资料"><span>引用资料</span>{detail.session.data.wikiSources.map(source => <span key={source.id}><button type="button" key={source.id} title={source.label} onClick={() => onOpen(source.id, undefined, source.spaceId)}>{source.label}</button>{!detail.turns.length && <button disabled={busy || !editor.value} aria-label={`移除引用 ${source.label}`} onClick={() => removeSource(source.id)}>×</button>}</span>)}</div>}
                 {!detail.turns.length && <div className="workbench-chat-empty"><h3>{imageConversation ? '想生成什么图片？' : '准备好了'}</h3><p>{imageConversation ? '输入描述，或添加参考图并说明要怎么改。' : '在下方输入任务，开始这个会话。'}</p></div>}
-                <Timeline turns={detail.turns} events={events} artifacts={detail.artifacts || []} sessionId={selected} imageConversation={imageConversation} onImageMenu={openImageMenu} reuseDisabled={busy || !!current || !editor.value} redraw={redraw} editRedraw={editRedraw} renderResults={turn => <WorkbenchResults onOpen={onOpen} onImageMenu={openImageMenu} turnId={turn.id} detail={detail} busy={busy || imageTurnRunning} act={action} refresh={reloadDetail} attach={id => {
+                <Timeline turns={detail.turns} events={events} artifacts={detail.artifacts || []} sessionId={selected} imageConversation={imageConversation} onPromptMenu={openPromptMenu} onImageMenu={openImageMenu} reuseDisabled={busy || !!current || !editor.value} redraw={redraw} editRedraw={editRedraw} busy={busy} copyImageInput={imageEngines.length ? copyImageInput : null} renderResults={(turn, answer) => <WorkbenchResults key={spaceId} answer={answer} spaces={spaces} spaceId={spaceId} onSaved={onSaved} onOpen={onOpen} onImageMenu={openImageMenu} turnId={turn.id} detail={detail} busy={busy || imageTurnRunning} act={action} refresh={reloadDetail} attach={id => {
                   const attachments = imageConversation ? [] : editor.value?.attachments || [];
                   if (attachments.includes(id)) return;
                   if (attachments.length >= attachmentLimit) { setError(`附件最多 ${attachmentLimit} 个`); return; }
@@ -705,25 +917,30 @@ export default function AgentWorkbench({ spaceId, onOpen, sessionStream, unread 
               </div>
               <form className="workbench-composer" onSubmit={send} {...attachmentEvents(attachFiles)}>
                 {editor.value?.freshImageContext && <small className="workbench-muted">本次再抽只使用输入框里的提示词和参考图。</small>}
+                {qwen && <small className="workbench-muted">添加 1–6 张参考图，按顺序用 &lt;image1&gt;、&lt;image2&gt; 指定每张图的用途。</small>}
                 {detail.session.engine === 'codex-direct' && <small className="workbench-muted">每轮只发送当前描述和参考图。</small>}
                 <div className="workbench-attachments">{(editor.value?.attachments || []).map(id => {
                   const artifact = (detail.artifacts || []).find(item => item.id === id);
                   const image = artifact?.type === 'image', filename = artifact?.metadata.filename || '文字结果';
-                  return <button key={id} type="button" className={image ? 'workbench-image-chip' : 'workbench-file-chip'} aria-label={image ? `参考图 ${id} ×` : `移除附件 ${filename}`} title={image ? '移除参考图' : filename} disabled={busy || imageTurnRunning} onContextMenu={image ? event => openImageMenu(event, artifact) : undefined} onClick={() => editor.update({ attachments: editor.value.attachments.filter(value => value !== id) })}>
+                  return <button key={id} type="button" className={image ? 'workbench-image-chip' : 'workbench-file-chip'} aria-label={image ? `参考图 ${id} ×` : `移除附件 ${filename}`} title={image ? '移除参考图' : filename} disabled={busy || imageTurnRunning} onContextMenu={image ? event => openImageMenu(event, artifact) : undefined} onClick={() => !detail.turns.length && artifact?.metadata?.elementId && detail.session.data.wikiSources?.some(source => source.id === artifact.metadata.elementId) ? removeSource(artifact.metadata.elementId) : editor.update({ attachments: editor.value.attachments.filter(value => value !== id) })}>
                     {image ? <img src={apiUrl(`${base}/artifacts/${id}/content?sessionId=${selected}`)} alt="" /> : <span>{filename}</span>}
                     <span className="workbench-image-remove" aria-hidden="true">×</span>
                   </button>;
                 })}<input ref={fileInput} aria-label="选择附件文件" hidden type="file" multiple accept={imageConversation ? 'image/png,image/jpeg,image/webp' : undefined} disabled={busy || imageTurnRunning || !editor.value || (editor.value?.attachments.length || 0) >= attachmentLimit} onChange={event => { const files = [...event.target.files]; event.target.value = ''; if (files.length) void attachFiles(files); }} /></div>
                 <textarea ref={textarea} aria-label="任务内容" placeholder={imageConversation ? '描述你想生成或修改的图片…' : current ? '可以先写下一条任务，也可拖入或粘贴附件…' : '描述任务，也可拖入或粘贴图片、代码、TXT、PDF…'} value={draft} disabled={busy || imageTurnRunning || !editor.value} onChange={event => editor.update({ text: event.target.value })} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} rows={3} />
-                {imageConversation && <WorkbenchLibraryPicker key={`${selected}-${spaceId}`} spaceId={spaceId} textarea={promptElement} setText={text => editor.update({ text }, selected)}
-                  disabled={busy || imageTurnRunning || !editor.value} remaining={attachmentLimit - (editor.value?.attachments.length || 0)} onImages={addLibraryImages} />}
+                {imageConversation && <WorkbenchLibraryPicker key={`${selected}-${spaceId}`} spaceId={spaceId} textarea={promptElement} draft={draft} setText={text => editor.update({ text }, selected)}
+                  disabled={busy || imageTurnRunning || !editor.value} refinerModels={refinerModels} mixerMemory={mixerMemory} previousPrompts={detail.turns.slice(-8).reverse().map(turn => turn.input.text)}
+                  references={(editor.value?.attachments || []).map(id => ({ key: id, original: `${base}/artifacts/${id}/content?sessionId=${selected}` }))} remaining={attachmentLimit - (editor.value?.attachments.length || 0)} onImages={addLibraryImages} />}
                 <div className="workbench-composer-toolbar">
                   <button type="button" className="icon-only" aria-label={imageConversation ? '添加参考图' : '添加附件'} title={imageConversation ? '添加参考图' : '添加图片、文本、代码或 PDF'} disabled={busy || imageTurnRunning || !editor.value || (editor.value?.attachments.length || 0) >= attachmentLimit} onClick={() => fileInput.current?.click()}><Plus size={19} /></button>
+                  {qwen && <QwenChatParameters key={selected} value={editor.value?.qwenParameters} onChange={qwenParameters => editor.update({ qwenParameters }, selected)} disabled={busy || imageTurnRunning || !editor.value} />}
+                  {imageConversation && imageEngines.length > 0 && <Button size="sm" variant="ghost" disabled={busy || !editor.value || (!draft.trim() && !editor.value.attachments.length)}
+                    onClick={() => copyImageInput(draft, editor.value.attachments, editor.value.qwenParameters)} title="用输入框里的提示词和参考图打开新对话">用这组输入新建对话</Button>}
                   {!imageConversation && <><span className="workbench-project-chip" title={detail.workspace.path}><FolderOpen size={15} /><span>{projectLabel(detail.workspace)}</span></span><span className="workbench-machine"><Monitor size={14} />此计算机</span></>}
-                  {!detail.session.data.restricted && detail.session.purpose !== 'workflow' && <WorkbenchApprovalPicker mode={detail.session.policy.approvalMode} engine={detail.session.engine} disabled={busy} active={!!current} update={detail.session.approvalUpdate} onChange={mode => action(async () => { const saved = await request(`${base}/sessions/${selected}/policy`, { method: 'PUT', body: JSON.stringify({ revision: detail.session.revision, approvalMode: mode }) }); rememberApprovalMode(saved.engine, saved.policy?.approvalMode); detailLoad.current += 1; setDetail(current => current?.session.id === saved.id ? { ...current, session: saved } : current); setSessions(current => current.map(item => item.id === saved.id ? saved : item)); await reloadDetail(); })} />}
+                  {!detail.session.data.restricted && detail.session.purpose !== 'workflow' && <WorkbenchApprovalPicker mode={detail.session.policy.approvalMode} engine={detail.session.engine} disabled={busy} active={!!current} update={detail.session.approvalUpdate} onChange={changeSessionApprovalMode} />}
                   {!imageConversation && <WorkbenchModelPicker engine={detail.session.engine} model={detail.session.data.model} effort={detail.session.data.effort} engines={status.engines} models={modelCatalog[detail.session.engine]?.models || []} modelState={modelCatalog[detail.session.engine]} retryModels={() => loadEngineModels(detail.session.engine, true)} busy={busy} change={changeSessionModel} loadModels={loadSessionModels} connectAntigravity={connectAntigravity} />}
                   <span className="workbench-draft-state" data-saved={editor.value?.saved === editor.value?.edit ? "true" : "false"}>{current ? labels[current.state] : ""}</span>
-                  {current ? <Button variant="primary" aria-label="停止" title="停止" disabled={busy || current.state === 'cancelling'} onClick={stop} className="icon-only"><Square size={14} fill="currentColor" /></Button> : <Button variant="primary" type="submit" aria-label={sendLabel} title={sendLabel} disabled={busy || imageTurnRunning || !editor.value || !draft.trim()} className="icon-only"><ArrowUp size={19} /></Button>}
+                  {current ? <Button variant="primary" aria-label="停止" title="停止" disabled={busy || current.state === 'cancelling'} onClick={stop} className="icon-only"><Square size={14} fill="currentColor" /></Button> : <Button variant="primary" type="submit" aria-label={sendLabel} title={missingReference ? '先添加参考图' : sendLabel} disabled={busy || imageTurnRunning || !editor.value || !draft.trim() || missingReference} className="icon-only"><ArrowUp size={19} /></Button>}
                 </div>
                 {current && detail.session.approvalUpdate && <p className="workbench-muted" role="status">{detail.session.approvalUpdate.message}</p>}
               </form>

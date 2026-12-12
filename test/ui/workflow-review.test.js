@@ -44,6 +44,11 @@ test('image review previews full images with zoom and navigation independently o
   assert.equal(await page.getByRole('button', { name: '运行', exact: true }).count(), 1);
   const main = await page.locator('.workflow-run-main').boundingBox();
   assert.ok(main.width > 700, 'review owns the main column');
+  await page.goto(app.url + '#wiki');
+  await page.getByRole('button', { name: /^通知(?:，|$)/ }).click();
+  await page.getByRole('dialog', { name: '通知' }).getByRole('button', { name: /审查复现/ }).click();
+  await page.waitForURL(url => url.hash.startsWith('#workflow?run=') && url.hash.includes('step=check'));
+  await cards.waitFor();
   await page.screenshot({ path: '.local/workflow-run-redesign-desktop.png', fullPage: true, animations: 'disabled' });
   await page.setViewportSize({ width: 480, height: 900 });
   assert.equal(await page.locator('.workflow-app').evaluate((element) => element.scrollWidth > element.clientWidth), false, 'run detail fits narrow screens');

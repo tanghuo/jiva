@@ -192,10 +192,11 @@ export function describeComfyuiWorkflow(workflow, infos) {
   return { fields, outputs, prompt: selected && { nodeId: selected.nodeId, input: selected.input }, outputNodeId };
 }
 
-export async function loadComfyuiWorkflow(settings, payload = {}) {
+export async function loadComfyuiWorkflow(settings, payload = {}, { signal: callerSignal } = {}) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some((key) => key !== 'path')) throw elementError('仅支持选择 ComfyUI 中已保存的工作流');
   const remotePath = workflowPath(payload.path);
-  const config = comfyuiConfig(settings), signal = AbortSignal.timeout(45000);
+  const config = comfyuiConfig(settings), timeout = AbortSignal.timeout(45000);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
   const value = await comfyuiJson(config, `/userdata/${encodeURIComponent(`workflows/${remotePath}`)}`, { signal, maxBytes: maxComfyWorkflowBytes });
   if (Buffer.byteLength(JSON.stringify(value)) > maxComfyWorkflowBytes) throw elementError("工作流最多 512 KiB");
   const expanded = expandComfyuiSubgraphs(value).value;
@@ -211,5 +212,14 @@ export async function loadComfyuiWorkflow(settings, payload = {}) {
     for (const [type, info] of batch) Object.defineProperty(infos, type, { value: info, enumerable: true });
   }
   const converted = convertComfyuiWorkflow(value, infos), description = describeComfyuiWorkflow(converted, infos);
-  return { baseUrl: config.baseUrl, path: remotePath, name: remotePath, workflow: converted, ...description };
+  const encoder = infos.TextEncodeQwenImage21?.input;
+  const size = encoder?.required?.output_size || encoder?.optional?.output_size;
+  const qwenOutputSizes = size?.[0] === 'COMFY_DYNAMICCOMBO_V3' && size[1].options.flatMap(({ key, inputs }) => {
+    const fields = inputs?.required || {};
+    if (!Object.keys(fields).length) return [{ name: key }];
+    if (fields.size?.[0] === 'COMBO') return [{ name: key, sizes: fields.size[1].options, default: fields.size[1].default }];
+    if (fields.width?.[0] === 'INT' && fields.height?.[0] === 'INT') return [{ name: key, width: fields.width[1], height: fields.height[1] }];
+    return [];
+  });
+  return { baseUrl: config.baseUrl, path: remotePath, name: remotePath, workflow: converted, ...description, ...(qwenOutputSizes && { qwenOutputSizes }) };
 }

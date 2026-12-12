@@ -691,11 +691,11 @@ test("tag filter supports multiple checked tags, individual removal and clearing
   assert.equal(await page.getByRole("checkbox", { name: "人物", exact: true }).isChecked(), true);
   await page.locator(".wiki-tag-filter-options label span").getByText("雨夜", { exact: true }).click();
   assert.equal(await page.getByRole("checkbox", { name: "雨夜", exact: true }).isChecked(), true);
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('3 条内容'));
+  await page.getByRole('status').filter({ hasText: /^3 条内容$/ }).waitFor();
   await chooseOption(page, "标签匹配方式", "all");
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('1 条内容'));
+  await page.getByRole('status').filter({ hasText: /^1 条内容$/ }).waitFor();
   await chooseOption(page, "标签匹配方式", "any");
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('3 条内容'));
+  await page.getByRole('status').filter({ hasText: /^3 条内容$/ }).waitFor();
   await page.getByRole("textbox", { name: "搜索内容", exact: true }).click();
   await page.getByRole("button", { name: "按标签筛选", exact: true }).click();
   await page.getByLabel("搜索标签", { exact: true }).fill("雨");
@@ -703,10 +703,10 @@ test("tag filter supports multiple checked tags, individual removal and clearing
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "取消筛选标签：雨夜", exact: true }).click();
   assert.equal(await page.getByLabel("标签匹配方式", { exact: true }).count(), 0);
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('2 条内容'));
+  await page.getByRole('status').filter({ hasText: /^2 条内容$/ }).waitFor();
   await page.getByRole("button", { name: "按标签筛选", exact: true }).click();
   await page.getByRole("button", { name: "清空标签", exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('3 条内容'));
+  await page.getByRole('status').filter({ hasText: /^3 条内容$/ }).waitFor();
 });
 
 test("token usage opens from the sidebar and shows filters, unknown coverage and costly call context", options, async (t) => {
@@ -1301,6 +1301,7 @@ async function sendImageEvent(page, type, bytes, name) {
 
 test("Enter saves a newly pasted image and keeps text and tag editing local", options, async (t) => {
   const { page, app } = await setup(t);
+  await page.getByRole("button", { name: "添加内容", exact: true }).waitFor();
   const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#884422" } }).png().toBuffer();
   await sendImageEvent(page, "paste", image, "回车保存.png");
   const dialog = page.getByRole("dialog", { name: "添加内容", exact: true });
@@ -1651,6 +1652,7 @@ test("Deletion lives behind bulk management, handles partial failures and undoes
   await page.getByRole("button", { name: "打开内容：可以删除的文字", exact: true }).click();
   await openDetailMenu(page);
   await page.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await page.getByRole("button", { name: "更多工具", exact: true }).click();
   await page.getByRole("complementary", { name: "内容导航" }).getByRole("button", { name: "回收站", exact: true }).click();
   await page.getByRole("button", { name: "恢复内容", exact: true }).click();
   await page.getByRole("heading", { name: "回收站是空的", exact: true }).waitFor();
@@ -1745,10 +1747,10 @@ test("Batch import waits for confirmation, assigns tags, reuses duplicates, dist
   await page.getByRole("button", { name: "按标签筛选", exact: true }).click();
   await page.getByRole("checkbox", { name: "人物 A", exact: true }).check();
   await page.getByRole("button", { name: "按标签筛选", exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('3 条内容'));
+  await page.getByRole('status').filter({ hasText: /^3 条内容$/ }).waitFor();
   await page.screenshot({ path: "data/wiki-tags-filter.png", fullPage: true });
   await page.getByRole("complementary", { name: "内容导航" }).getByRole("button", { name: "文字", exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.wiki-toolbar')?.textContent.includes('1 条内容'));
+  await page.getByRole('status').filter({ hasText: /^1 条内容$/ }).waitFor();
   await page.getByRole("button", { name: "打开内容：a portrait with soft light", exact: true }).click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   editor = page.getByRole("dialog", { name: "编辑内容", exact: true });

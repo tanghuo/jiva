@@ -58,6 +58,18 @@ test('Grok image composer edits the visible reference, replaces it with history,
     await page.getByRole('button', { name: '修改图片', exact: true }).waitFor();
   }
   await send('画一棵树', '生成图片', 0);
+  const firstTurn = page.locator('.workbench-turn').first();
+  const preview = firstTurn.getByRole('button', { name: '查看生成图片' });
+  const caption = firstTurn.locator('figcaption');
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const frame = await preview.boundingBox();
+    const bounds = await caption.locator('button, a, select').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    assert.ok(bounds.every(box => box.x >= frame.x - 1 && box.right <= frame.x + frame.width + 1));
+    assert.equal(await firstTurn.getByRole('button', { name: '改一下再抽' }).isVisible(), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   await send('加上积雪', '修改图片', 1);
   await page.reload();
   await send('改为黄昏', '修改图片', 2);
@@ -77,24 +89,39 @@ test('Grok image composer edits the visible reference, replaces it with history,
   assert.deepEqual(references[5], originalRefs);
   await text.fill('写到一半的提示词');
   await turns.first().getByRole('button', { name: '再抽一张', exact: true }).click();
-  await turns.nth(6).getByRole('button', { name: '改这张图' }).waitFor();
+  const firstImages = firstTurn.getByRole('button', { name: '查看生成图片', exact: true });
+  await firstImages.nth(1).waitFor();
+  assert.equal(await turns.count(), 6);
+  assert.equal(await firstTurn.locator('.workbench-message.user').count(), 1);
   assert.equal(prompts[6], '画一棵树');
   assert.deepEqual(references[6], []);
   assert.equal(await text.inputValue(), '写到一半的提示词');
   await page.reload();
+  await firstImages.nth(1).waitFor();
   await source.getByRole('button', { name: '再抽一张', exact: true }).click();
-  await turns.nth(7).getByRole('button', { name: '改这张图' }).waitFor();
+  const sourceImages = source.getByRole('button', { name: '查看生成图片', exact: true });
+  await sourceImages.nth(1).waitFor();
+  assert.equal(await turns.count(), 6);
+  assert.equal(await source.locator('.workbench-message.user').count(), 1);
+  assert.equal(await source.getByRole('button', { name: '查看参考图' }).count(), 2);
   assert.equal(prompts[7], prompts[5]);
   assert.deepEqual(references[7], originalRefs);
+  await source.getByRole('button', { name: '再抽一张', exact: true }).click();
+  await sourceImages.nth(2).waitFor();
+  await page.reload();
+  await sourceImages.nth(2).waitFor();
+  assert.equal(await turns.count(), 6);
+  assert.equal(prompts[8], prompts[5]);
+  assert.deepEqual(references[8], originalRefs);
   const chips = composer.getByTitle('移除参考图');
   await source.getByRole('button', { name: '改一下再抽' }).click();
   assert.equal(await text.inputValue(), prompts[5]);
   assert.equal(await text.evaluate(el => el === document.activeElement), true);
   assert.equal(await chips.count(), 2);
-  assert.equal(prompts.length, 8);
+  assert.equal(prompts.length, 9);
   await chips.first().click();
-  await send('只保留配色参考', '修改图片', 8);
-  assert.deepEqual(references[8], [anotherReference]);
+  await send('只保留配色参考', '修改图片', 9);
+  assert.deepEqual(references[9], [anotherReference]);
   assert.deepEqual(references[5], originalRefs);
   await page.getByLabel('任务内容').fill('审核失败测试');
   await page.getByRole('button', { name: '修改图片', exact: true }).click();
@@ -107,9 +134,12 @@ test('Grok image composer edits the visible reference, replaces it with history,
 test('image workbench saves a conversation on first send and shows live progress', { timeout: 20000, skip: !executablePath }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wiki-workbench-image-progress-'));
   const [connect, accept, generate, save, finish] = Array.from({ length: 5 }, () => Promise.withResolvers());
+  const redrawStarted = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const redrawRelease = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let redrawCount = 0;
   let app, browser;
   t.after(async () => {
-    for (const step of [connect, accept, generate, save, finish]) step.resolve();
+    for (const step of [connect, accept, generate, save, finish, ...redrawRelease]) step.resolve();
     await browser?.close(); await app?.close();
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('wiki-workbench-image-progress-'));
@@ -122,6 +152,15 @@ test('image workbench saves a conversation on first send and shows live progress
     return { sessionId: 'image-progress', version: 'test', capabilities: {}, cancel() {}, async close() {}, async prompt(_text, delivery, images) {
       assert.equal(images.length, 1);
       delivery('attempted');
+      if (callbacks.imageRedraw) {
+        assert.equal(callbacks.sessionId, null);
+        const index = redrawCount++;
+        redrawStarted[index].resolve();
+        await redrawRelease[index].promise;
+        const result = await sharp({ create: { width: 9 + index, height: 8, channels: 3, background: '#369' } }).png().toBuffer();
+        await callbacks.onEvent('image.generated', { itemId: 'image-tool', bytes: result });
+        return { stopReason: 'end_turn' };
+      }
       await accept.promise;
       await callbacks.onEvent('engine.turn_started', {});
       await generate.promise;
@@ -176,6 +215,7 @@ test('image workbench saves a conversation on first send and shows live progress
   }
   await page.getByRole('button', { name: '查看生成图片', exact: true }).waitFor();
   await progress.waitFor({ state: 'detached' });
+  await page.locator('.workbench-topbar-title').getByText('Codex ImageGen', { exact: true }).waitFor();
   assert.equal(creationRequests, 1);
   assert.deepEqual((await api('/sessions')).sessions.map(session => session.data.title), ['画一张蓝色圆形']);
   const turn = page.locator('.workbench-turn').first();
@@ -191,6 +231,24 @@ test('image workbench saves a conversation on first send and shows live progress
   const detail = await api(`/sessions/${(await api('/sessions')).sessions[0].id}`);
   assert.equal(detail.turns[1].input.freshImageContext, true);
   assert.equal(detail.draft.freshImageContext, false);
+  await turn.getByLabel('选择抽图张数').click();
+  await turn.getByRole('button', { name: '再抽 3 张', exact: true }).click();
+  await redrawStarted[1].promise;
+  assert.equal(redrawCount, 2);
+  redrawRelease[1].resolve();
+  const captions = turn.locator('.workbench-image-size');
+  await captions.filter({ hasText: '10 × 8' }).waitFor();
+  await redrawStarted[2].promise;
+  redrawRelease[0].resolve();
+  await captions.filter({ hasText: '9 × 8' }).waitFor();
+  redrawRelease[2].resolve();
+  await captions.filter({ hasText: '11 × 8' }).waitFor();
+  await page.reload();
+  await captions.filter({ hasText: '11 × 8' }).waitFor();
+  assert.deepEqual(await captions.allTextContents(), ['8 × 8', '10 × 8', '9 × 8', '11 × 8']);
+  assert.equal(await page.locator('.workbench-turn').count(), 2);
+  assert.equal(await turn.locator('.workbench-message.user').count(), 1);
+  assert.equal((await api(`/sessions/${detail.session.id}`)).session.engineSessionId, detail.session.engineSessionId);
 });
 
 test('workbench keeps recent feedback visible between tool calls and collapses finished history', { timeout: 30000, skip: !executablePath }, async t => {

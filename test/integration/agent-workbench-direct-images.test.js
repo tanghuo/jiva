@@ -12,7 +12,10 @@ import { defaultOrganizationConfig } from '../../src/shared/domain/organization.
 test('direct image sessions use the selected login, isolated turns and no agent process', async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'jiva-direct-images-'));
   let app;
-  t.after(async () => { await app?.close(); await rm(dataDir, { recursive: true, force: true, maxRetries: 3 }); });
+  const batchRequests = [];
+  const releaseBatch = Promise.withResolvers();
+  let holdRedraws = false;
+  t.after(async () => { releaseBatch.resolve(); await app?.close(); await rm(dataDir, { recursive: true, force: true, maxRetries: 3 }); });
   const settings = defaultOrganizationConfig();
   settings.executor.codexCli.codexHome = dataDir;
   settings.executor.codexCli.model = 'test-model';
@@ -43,6 +46,12 @@ test('direct image sessions use the selected login, isolated turns and no agent 
     const content = body.input[0].content;
     inputs.push(content);
     const prompt = content.at(-1).text;
+    if (holdRedraws) {
+      assert.equal(prompt, '画一只猫');
+      assert.equal(content.length, 1);
+      batchRequests.push(options.headers['x-client-request-id']);
+      await releaseBatch.promise;
+    }
     if (prompt === '额度') return new Response(null, { status: 429 });
     if (prompt === '中断') return new Response('data: [DONE]\n\n');
     const explanation = explanations.find(([name]) => name === prompt);
@@ -106,4 +115,22 @@ test('direct image sessions use the selected login, isolated turns and no agent 
     const detail = await submit(prompt, 'failed');
     assert.match(detail.turns.at(-1).data.error, expected);
   }
+  holdRedraws = true;
+  const input = { sourceTurnId: first.turns.at(-1).id, count: 2, requestKey: randomUUID() };
+  const { turns } = await api(route + '/image-redraws', input);
+  for (let i = 0; i < 250 && batchRequests.length < 2; i++) await delay(20);
+  const pending = (await api(route)).turns.slice(-2);
+  assert.equal(new Set(batchRequests).size, 2, JSON.stringify(pending.map(turn => ({ state: turn.state, error: turn.data.error }))));
+  assert.deepEqual((await api(route + '/image-redraws', input)).turns.map(turn => turn.id), turns.map(turn => turn.id));
+  await api(route + '/image-redraws', { ...input, count: 3 }, 409);
+  releaseBatch.resolve();
+  let detail;
+  for (let i = 0; i < 100; i++) {
+    detail = await api(route);
+    if (detail.turns.slice(-2).every(turn => turn.state === 'completed')) break;
+    await delay(15);
+  }
+  assert.equal(detail.session.state, 'ready');
+  assert.deepEqual(detail.artifacts.filter(artifact => turns.some(turn => turn.id === artifact.turnId)).map(artifact => artifact.turnId).sort(), turns.map(turn => turn.id).sort());
+  assert.equal(batchRequests.length, 2);
 });

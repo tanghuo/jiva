@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Hand, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { approvalModes } from '../../../../shared/domain/agentWorkbench/approvalPolicy.js';
+import useWorkbenchPopover from './useWorkbenchPopover.js';
 
 const icons = { ask: Hand, auto: ShieldCheck, allow: TriangleAlert };
 const descriptions = {
@@ -22,8 +23,9 @@ const descriptions = {
 };
 
 export default function WorkbenchApprovalPicker({ mode = 'ask', engine, disabled, active = false, update, onChange }) {
-  const [open, setOpen] = useState(false), [position, setPosition] = useState({});
+  const [open, setOpen] = useState(false);
   const root = useRef(null), popup = useRef(null), trigger = useRef(null);
+  useWorkbenchPopover(open, trigger, popup);
   const current = approvalModes.find(value => value.id === mode) || approvalModes[0];
   const Icon = icons[current.id] || ShieldCheck;
   const copy = descriptions[engine] || descriptions['grok-build'];
@@ -35,13 +37,6 @@ export default function WorkbenchApprovalPicker({ mode = 'ask', engine, disabled
     if (locked) return;
     if (open) { close(); return; }
     trigger.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const above = rect.top >= window.innerHeight - rect.bottom;
-    setPosition({
-      left: Math.max(12, Math.min(rect.left, window.innerWidth - 372)),
-      ...(above ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 }),
-      maxHeight: Math.max(0, (above ? rect.top : window.innerHeight - rect.bottom) - 20),
-    });
     setOpen(true);
   }
   useEffect(() => {
@@ -65,7 +60,7 @@ export default function WorkbenchApprovalPicker({ mode = 'ask', engine, disabled
     <button type="button" ref={trigger} className="workbench-approval-trigger" data-mode={current.id} aria-label="审批模式" aria-haspopup="dialog" aria-expanded={open} disabled={locked} title={active ? update?.message || `${copy[current.id]}。切换后将显示本轮生效范围` : copy[current.id]} onClick={show}>
       <Icon size={15} /><span>{current.label}{active && ({ partial: ' · 部分生效', deferred: ' · 下一轮', pending: ' · 应用中' }[update?.status] || '')}</span>
     </button>
-    {open && <div ref={popup} tabIndex={-1} className="workbench-approval-popover" style={position} role="dialog" aria-label="选择审批模式">
+    {open && <div ref={popup} tabIndex={-1} className="workbench-approval-popover" role="dialog" aria-label="选择审批模式">
       <header>应如何批准这些操作？</header>
       {active && <p className="workbench-muted">切换会尽量应用到本轮后续操作和待审批请求；原生引擎的限制会在切换后说明。已经执行的操作不受影响。</p>}
       {options.map(value => {

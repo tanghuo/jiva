@@ -93,6 +93,21 @@ export function createWorkflowRepository(db) {
   }
   return {
     transaction, workflow, run, instance, instances, artifact, command, priorCommand, event, owns,
+    pendingReviews() {
+      const rows = db.prepare(`SELECT i.id AS instanceId, i.run_id AS runId, i.node_id AS nodeId,
+        i.context->>'$.foreachId' AS loopId, i.context->>'$.index' AS itemIndex, w.name AS title, v.id AS versionId
+        FROM workflow_node_instances i JOIN workflow_runs r ON r.id=i.run_id
+        JOIN workflow_versions v ON v.id=r.version_id JOIN workflows w ON w.id=v.workflow_id
+        WHERE i.state=? AND r.cancelled=0 ORDER BY r.id DESC,i.id`).all(nodeStates.indexOf('waiting_review'));
+      const versions = new Map();
+      const version = db.prepare('SELECT definition FROM workflow_versions WHERE id=?');
+      return rows.map(({ versionId, ...item }) => {
+        if (!versions.has(versionId)) versions.set(versionId, parse(version.get(versionId).definition).nodes);
+        const nodes = versions.get(versionId);
+        const steps = item.loopId ? nodes.find(node => node.id === item.loopId)?.config.body?.nodes : nodes;
+        return { ...item, stepName: steps?.find(node => node.id === item.nodeId)?.name || '审核' };
+      });
+    },
     list() { return db.prepare(`SELECT w.*, (SELECT r.state FROM workflow_runs r JOIN workflow_versions v ON v.id=r.version_id WHERE v.workflow_id=w.id ORDER BY r.id DESC LIMIT 1) AS latest FROM workflows w ORDER BY updated_at DESC,id DESC`).all().map((r) => ({ id: r.id, name: r.name, revision: r.revision, archivedAt: r.archived_at, updatedAt: r.updated_at, latestState: runStates[r.latest] || null })); },
     create(name, definition) {
       const id = Number(db.prepare('INSERT INTO workflows(name,draft,updated_at) VALUES(?,?,?)').run(name, JSON.stringify(definition), Date.now()).lastInsertRowid);

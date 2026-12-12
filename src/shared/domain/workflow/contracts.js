@@ -21,6 +21,14 @@ export const listItemType = (type) => /^list<(.+)>$/.exec(type || '')?.[1];
 export const isRuntimeElement = (node) => node.type === 'input' || node.type === 'element' && node.config.source === 'runtime';
 export const preparedElements = (definition) => definition.nodes.filter((n) => n.type === 'input' || n.type === 'element' && n.config.source !== 'upstream' && !Array.isArray(n.config.parts));
 export const loopItems = (node, items) => node.config.sampleSize === 1 ? items.slice(0, 1) : items;
+export function runtimeInputProblem(node, value) {
+  const type = outputType(node), config = node.config;
+  if (value === undefined && config.required !== false) return '请填写这项内容';
+  if (type === 'text' && config.required === true && typeof value === 'string' && !value.trim()) return '请填写文字';
+  if (Array.isArray(value) && !value.length && config.allowEmpty === false) return type === 'list<image>' ? '请至少选 1 张图片' : '请至少填写 1 项';
+  if (Array.isArray(value) && config.maxItems !== undefined && value.length > config.maxItems) return type === 'list<image>' ? `最多选择 ${config.maxItems} 张图片` : `最多填写 ${config.maxItems} 项`;
+  return '';
+}
 export function sampleDefinition(definition) {
   return { ...definition, nodes: definition.nodes.map((node) => node.type === 'foreach' ? { ...node, config: { ...node.config, sampleSize: 1 } } : node) };
 }
@@ -199,6 +207,7 @@ export function validateDefinition(definition, { limits = workflowLimits } = {})
         if (parent) add(node.id, 'type', '循环内请使用 item 或显式捕获');
         if (!validName(c.parameter) || parameters.has(c.parameter)) add(node.id, 'config.parameter', '参数名无效或重复');
         parameters.add(c.parameter);
+        if (c.maxItems !== undefined && (!outputType(node).startsWith('list<') || !Number.isSafeInteger(c.maxItems) || c.maxItems < 1 || c.maxItems > workflowLimits.items)) add(node.id, 'config.maxItems', '输入列表长度上限须为 1–1000 的整数');
         const ref = (v) => !!v && typeof v === 'object' && Object.keys(v).length === 1 && (Number.isSafeInteger(v.elementId) && v.elementId > 0 || outputType(node).includes('image') && typeof v.attachmentId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v.attachmentId));
         const libraryValue = node.type === 'element' && (['text', 'image'].includes(outputType(node)) ? ref(c.default) : outputType(node) === 'list<image>' && Array.isArray(c.default) && c.default.every(ref));
         if (Object.hasOwn(c, 'default') && !matchesType(c.default, outputType(node)) && !libraryValue) add(node.id, 'config.default', '内容类型错误');

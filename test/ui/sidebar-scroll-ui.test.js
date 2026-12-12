@@ -46,6 +46,20 @@ async function settle(page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+test('the navigation stays opaque while the search uses liquid glass', options, async t => {
+  const { page } = await setup(t);
+  if (await page.evaluate(() => document.documentElement.dataset.liquidGlass === 'on')) {
+    await page.locator('.wiki-search.lg-glass:visible').waitFor();
+  }
+  const rail = page.locator('.wiki-sidebar:visible');
+  await rail.hover();
+  const appearance = await rail.evaluate(node => {
+    const style = getComputedStyle(node);
+    return { filter: style.backdropFilter, image: style.backgroundImage, sheen: !!node.querySelector('.lg-sheen') };
+  });
+  assert.deepEqual(appearance, { filter: 'none', image: 'none', sheen: false });
+});
+
 test('switching sidebar categories from a long detail restores the list position', options, async t => {
   const { page, article } = await setup(t);
   await page.locator(`[data-element-id="${article.id}"] .wiki-card-open`).click();

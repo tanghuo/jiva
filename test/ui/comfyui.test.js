@@ -747,8 +747,31 @@ test('explicit multi-image mappings route each image to its chosen node and pres
   assert.deepEqual(f.config, original, 'do not alter the stored template');
   assert.deepEqual(events.filter((event) => event.type === 'metadata').at(-1).metadata.comfyui.referenceImages.map((entry) => entry.nodeId), ['73', '72']);
   await assert.rejects(generateComfyui({ prompt: 'test', referencePaths: ['first.png'] }, { config: f.config, workspace: f.root }), /数量/);
-  assert.throws(() => comfyuiConfig({ ...f.config, imageInputs: [{ nodeId: '73', input: 'image' }, { nodeId: '73', input: 'image' }] }), /独立 LoadImage/);
+  assert.throws(() => comfyuiConfig({ ...f.config, imageInputs: [{ nodeId: '73', input: 'image' }, { nodeId: '73', input: 'image' }] }), /独立图片入口/);
   assert.equal(f.state.uploads.length, 2); assert.equal(f.state.submissions.length, 1);
+});
+
+test('Qwen optional references follow uploaded order and retain their switches across sequential outputs', async (t) => {
+  const f = await fixture(t);
+  const graph = convertComfyuiWorkflow(imageCanvas(), nodeInfo);
+  for (const id of ['73', '74']) graph[id] = { class_type: 'Qwen21OptionalReferenceImage', inputs: { enabled: id === '74', image: 'old.png' } };
+  graph['20'] = { class_type: 'ReferenceBatch', inputs: { first: ['72', 0], second: ['73', 0], third: ['74', 0] } };
+  graph['5'].inputs.pixels = ['20', 0];
+  graph['4'].inputs.batch_size = 2;
+  f.config.workflow = graph;
+  f.config.imageInputs = ['72', '73', '74'].map((nodeId) => ({ nodeId, input: 'image' }));
+  await writeFile(path.join(f.root, 'reference.png'), f.png);
+  await generateComfyui({ prompt: 'two bowls', referencePaths: ['reference.png', 'reference.png'] }, { config: f.config, workspace: f.root, multiple: true });
+  assert.equal(f.state.uploads.length, 2);
+  assert.equal(f.state.submissions.length, 2);
+  for (const { prompt } of f.state.submissions) {
+    assert.equal(prompt['72'].inputs.image, 'jiva/' + f.state.uploads[0].name);
+    assert.equal(prompt['73'].inputs.image, 'jiva/' + f.state.uploads[1].name);
+    assert.equal(prompt['73'].inputs.enabled, true);
+    assert.equal(prompt['74'].inputs.enabled, false);
+  }
+  assert.equal(graph['73'].inputs.enabled, false);
+  assert.equal(graph['74'].inputs.enabled, true);
 });
 
 test('retaining the original ComfyUI prompt needs no guessed text-field mapping', async (t) => {

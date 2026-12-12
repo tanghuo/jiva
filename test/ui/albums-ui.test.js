@@ -121,7 +121,25 @@ test("album strip keeps images in view when seeking before load and resizing", {
   await waitForVisibleImage();
   await scrub.focus();
   await page.keyboard.press("End");
-  await page.waitForFunction(() => document.querySelector('[aria-label="图集进度"]').getAttribute("aria-valuenow") === "206");
+  // Wait for the short last image to replace its tall placeholder before
+  // checking the current page. The first reported index can precede layout.
+  await page.waitForFunction(() => {
+    const image = document.querySelector('[data-strip-index="205"] img');
+    return image?.naturalHeight > 0 && Math.abs(image.parentElement.clientHeight - image.clientWidth / 2) < 2;
+  }, null, { timeout: 5000 }).catch(async error => {
+    const geometry = await page.locator(".wiki-album-strip-scroller").evaluate(stage => ({
+      page: document.querySelector('[aria-label="图集进度"]').getAttribute("aria-valuenow"),
+      scrollTop: stage.scrollTop, height: stage.scrollHeight, viewport: stage.clientHeight,
+      tiles: [...stage.querySelectorAll("[data-strip-index]")].map(tile => [tile.dataset.stripIndex, tile.offsetTop, tile.clientHeight]),
+    }));
+    throw new Error(`${error.message} ${JSON.stringify(geometry)}`);
+  });
+  const endPosition = await page.locator(".wiki-album-strip-scroller").evaluate(stage => ({
+    page: document.querySelector('[aria-label="图集进度"]').getAttribute("aria-valuenow"),
+    remaining: stage.scrollHeight - stage.clientHeight - stage.scrollTop,
+  }));
+  assert.equal(endPosition.page, "206", JSON.stringify(endPosition));
+  assert.ok(Math.abs(endPosition.remaining) < 2, JSON.stringify(endPosition));
   await waitForVisibleImage();
   await page.setViewportSize({ width: 390, height: 844 });
   await waitForFullReadingArea();

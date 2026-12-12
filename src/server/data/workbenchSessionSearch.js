@@ -28,17 +28,33 @@ function snippet(text, pattern) {
   };
 }
 
+function replyEvents(db) {
+  return db.prepare(`SELECT CASE WHEN type='message.delta' THEN data END AS data FROM agent_events
+    WHERE turn_id=? AND type IN ('message.delta','reasoning.delta','reasoning.updated','tool.updated','command.output','plan.updated')
+    ORDER BY seq`);
+}
+
+export function finalWorkbenchReply(db, turnId) {
+  let final = '';
+  for (const text of replies(replyEvents(db).iterate(turnId))) final = text;
+  return final;
+}
+
+// Shared by the rail and search. An untouched image session is still a blank launcher.
+export const visibleSessionSql = `(json_extract(s.data, '$.imageConversation') IS NOT 1
+  OR EXISTS (SELECT 1 FROM agent_turns t WHERE t.session_id=s.id)
+  OR EXISTS (SELECT 1 FROM agent_drafts d WHERE d.session_id=s.id AND (TRIM(d.text) != '' OR d.attachments != '[]'))
+  OR EXISTS (SELECT 1 FROM agent_artifact_refs a WHERE a.session_id=s.id))`;
+
 export function searchWorkbenchSessions(db, query, before) {
   const results = [];
   if (!query) return { results, nextBefore: null };
   const pattern = new RegExp(RegExp.escape(query), 'iu');
-  const sessions = db.prepare(`SELECT id, data->>'$.title' AS title FROM agent_sessions
-    WHERE purpose=0 AND id < ? ORDER BY id DESC`);
+  const sessions = db.prepare(`SELECT s.id, s.workspace_id AS workspaceId, s.data->>'$.title' AS title
+    FROM agent_sessions s WHERE s.purpose=0 AND s.id < ? AND ${visibleSessionSql} ORDER BY s.id DESC`);
   const turns = db.prepare(`SELECT id, input->>'$.text' AS prompt FROM agent_turns
     WHERE session_id=? ORDER BY id DESC`);
-  const events = db.prepare(`SELECT CASE WHEN type='message.delta' THEN data END AS data FROM agent_events
-    WHERE turn_id=? AND type IN ('message.delta','reasoning.delta','reasoning.updated','tool.updated','command.output','plan.updated')
-    ORDER BY seq`);
+  const events = replyEvents(db);
 
   function findMatch(sessionId) {
     for (const turn of turns.iterate(sessionId)) {
@@ -53,10 +69,15 @@ export function searchWorkbenchSessions(db, query, before) {
   }
 
   for (const session of sessions.iterate(before)) {
-    const match = findMatch(session.id);
+    const title = session.title || '新会话';
+    let match = findMatch(session.id);
+    if (!match) {
+      const titleHit = snippet(title, pattern);
+      if (titleHit) match = { turnId: null, role: 'title', snippet: titleHit };
+    }
     if (!match) continue;
     if (results.length === 30) return { results, nextBefore: results.at(-1).id };
-    results.push({ id: session.id, title: session.title || '新会话', ...match });
+    results.push({ id: session.id, workspaceId: session.workspaceId, title, ...match });
   }
   return { results, nextBefore: null };
 }

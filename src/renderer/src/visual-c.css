@@ -1,12 +1,12 @@
-/* Direction C「鲜沉浸」— layout + chrome. Narrow screens fall back toward the classic shell. */
+/* Shared page chrome, reading surfaces and the media wall. */
 
-/* Primary becomes deep-ink (or apricot in dark) pill */
+/* Primary actions follow the theme ink. */
 button.primary, a.button.primary {
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
   border-color: transparent;
   background: var(--accent);
   color: var(--on-accent);
-  box-shadow: 0 8px 20px -8px color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--e-1);
 }
 button.primary:hover:not(:disabled), a.button.primary:hover {
   border-color: transparent;
@@ -15,7 +15,7 @@ button.primary:hover:not(:disabled), a.button.primary:hover {
 }
 button:not(.icon-only):not(.text-button):not(.danger):not(.danger-quiet):not(.primary):not(:where(.workbench-page *, .workbench-changes-dialog *, .workbench-settings-dialog *, .workbench-reference-dialog *, .quota-float *, .wiki-album-tile-open, .reference-group-preview, .wiki-album-viewer *, .jiva-demo *, .jiva-source-dialog *, .jiva-git-dialog *)),
 a.button:not(.primary):not(.text-button) {
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
 }
 
 /* —— Desktop floating chrome (preserve sidebar track width for masonry) —— */
@@ -25,51 +25,37 @@ a.button:not(.primary):not(.text-button) {
     background-attachment: fixed;
   }
   body { background: transparent; }
-  /* Keep classic 190px sidebar track + enough main width for 3 masonry cols at 320px. */
+  /* The main canvas and the full-height navigation meet at a single edge. */
   .wiki-shell,
   .app-layout.agent-home {
     background: transparent !important;
-    padding: 10px;
-    gap: 10px;
+    padding: 0;
+    gap: 0;
     box-sizing: border-box;
     min-height: 100dvh;
-    grid-template-columns: 190px minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   }
   .wiki-sidebar {
-    top: 10px;
-    height: calc(100dvh - 20px);
+    top: 0;
+    height: 100dvh;
     width: auto;
     max-width: none;
-    padding: 12px 8px;
+    padding: 16px 10px;
     border: 0;
-    border-radius: var(--r-float);
-    background: var(--glass-bg) !important;
-    backdrop-filter: blur(18px) saturate(1.15);
-    -webkit-backdrop-filter: blur(18px) saturate(1.15);
-    box-shadow: var(--e-float);
-    color: var(--glass-ink);
-  }
-  .wiki-sidebar .nav-item,
-  .wiki-sidebar .workspace-brand,
-  .wiki-sidebar .wiki-sidebar-heading,
-  .wiki-sidebar .workspace-footer,
-  .wiki-sidebar .workspace-local { color: inherit; }
-  .wiki-sidebar .wiki-sidebar-heading { opacity: .55; }
-  .wiki-sidebar .nav-item.active,
-  .wiki-sidebar .nav-item[aria-current="page"] {
-    background: var(--glass-bg-strong);
-    color: var(--ink);
-    box-shadow: 0 2px 10px -2px var(--c-float-shadow-soft);
+    border-radius: 0;
+    background: var(--rail-bg);
+    box-shadow: none;
+    color: var(--rail-ink);
   }
   .wiki-main,
   .chat-panel.chat-page,
   .temporary-shares,
   .workflow-app,
   .agent-workbench {
-    border-radius: var(--r-stage);
+    border-radius: 0;
     background: var(--panel);
-    box-shadow: 0 0 0 1px var(--glass-line), 0 24px 60px -20px var(--c-stage-shadow);
-    min-height: calc(100dvh - 20px);
+    box-shadow: none;
+    min-height: 100dvh;
   }
 }
 
@@ -102,7 +88,7 @@ html[data-atmosphere="soft"] {
   left: 10px;
   bottom: auto;
   top: 10px;
-  background: var(--c-white-22);
+  background: var(--media-scrim-strong);
   color: var(--on-media);
   backdrop-filter: blur(4px);
 }
@@ -111,7 +97,19 @@ html[data-atmosphere="soft"] {
   border-left-color: var(--c-white-35);
 }
 .wiki-card.is-text {
-  background: var(--note-tint, var(--note-neutral));
+  --note-inset: var(--sp-6);
+  background: color-mix(in srgb, var(--note-tint, var(--note-neutral)) 34%, var(--panel));
+  box-shadow: inset 0 0 0 1px var(--line), var(--e-1);
+}
+.wiki-grid .wiki-card:not(.is-selected):is(:hover, :focus-within) {
+  box-shadow: inset 0 0 0 1px var(--line-strong), var(--e-2);
+}
+.wiki-card.is-text:not(.wiki-related-item *) .wiki-card-tags {
+  left: var(--note-inset); bottom: var(--sp-4); max-width: calc(100% - 2 * var(--note-inset));
+  padding: 0; gap: var(--sp-1); color: var(--muted); background: transparent; backdrop-filter: none;
+}
+.wiki-card.is-text:not(.wiki-related-item *) .wiki-card-tags .wiki-tag {
+  border: 0; padding: 2px 7px; border-radius: var(--r-sm); background: var(--hover); font-size: var(--fs-caption);
 }
 .wiki-card.is-text[data-note-tint="peach"] { --note-tint: var(--note-peach); }
 .wiki-card.is-text[data-note-tint="butter"] { --note-tint: var(--note-butter); }
@@ -131,10 +129,10 @@ html[data-atmosphere="soft"] {
 }
 .wiki-card.is-text.is-prompt:not(.wiki-related-item *)::before {
   height: 3px;
-  background: var(--c-deep);
+  background: var(--accent);
 }
 .wiki-card.is-text:not(.wiki-related-item *) .wiki-card-text {
-  padding-left: 16px;
+  padding-inline: var(--note-inset);
 }
 .wiki-card.is-text.has-material .wiki-card-text {
   padding-top: 16px;
@@ -144,8 +142,16 @@ html[data-atmosphere="soft"] {
   background: transparent;
   aspect-ratio: auto;
   min-height: 140px;
-  padding: 16px 16px 14px;
+  padding: var(--sp-6) var(--sp-6) var(--sp-4);
   gap: 0;
+}
+/* Tags and selection controls float over the preview in both grid modes. */
+.wiki-card.is-text:not(.wiki-related-item *) .wiki-card-open.has-tags .wiki-card-text { padding-bottom: var(--sp-12); }
+.wiki-card.is-text .wiki-card-select + .wiki-card-open .wiki-card-text { padding-top: var(--h-lg); }
+@media (max-width: 720px) {
+  .wiki-grid:not(.wiki-masonry) .wiki-card.is-text { --note-inset: var(--sp-3); }
+  .wiki-grid:not(.wiki-masonry) .wiki-card.is-text .wiki-card-text strong.wiki-card-note-title { font-size: var(--fs-section); }
+  .wiki-grid:not(.wiki-masonry) .wiki-card.is-text .wiki-card-text p.wiki-card-note-body { font-size: var(--fs-small); }
 }
 .wiki-card.is-text .wiki-card-text .wiki-card-note-kind {
   display: inline-flex;
@@ -162,25 +168,20 @@ html[data-atmosphere="soft"] {
   color: color-mix(in srgb, var(--ink) 62%, transparent);
 }
 .wiki-card.is-text.is-prompt .wiki-card-text .wiki-card-note-kind {
-  color: var(--c-deep);
-  background: color-mix(in srgb, var(--c-deep) 8%, transparent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .wiki-card.is-text .wiki-card-note-quote {
-  display: block;
-  margin: -4px 0 2px;
-  color: color-mix(in srgb, var(--ink) 18%, transparent);
-  font-size: 28px;
-  font-weight: 600;
-  line-height: 1;
-  pointer-events: none;
+  display: none;
 }
 .wiki-card.is-text .wiki-card-text strong.wiki-card-note-title {
   display: -webkit-box;
-  margin: 0 0 6px;
+  margin: 0 0 var(--sp-2);
   color: var(--ink);
-  font-size: 16px;
+  font-family: var(--font-display);
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: -.02em;
+  letter-spacing: .015em;
   line-height: 1.35;
   overflow: hidden;
   -webkit-line-clamp: 2;
@@ -192,7 +193,7 @@ html[data-atmosphere="soft"] {
   color: var(--muted);
   font-size: var(--fs-body);
   font-weight: 400;
-  line-height: 1.65;
+  line-height: 1.75;
   white-space: pre-wrap;
   display: -webkit-box;
   -webkit-line-clamp: 4;
@@ -214,7 +215,7 @@ html[data-atmosphere="soft"] {
   font-weight: 550;
 }
 .wiki-card.is-selected {
-  outline: 3px solid color-mix(in srgb, var(--c-violet) 80%, var(--accent));
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
   border-color: transparent;
   box-shadow: var(--e-card-c);
@@ -262,7 +263,7 @@ html[data-atmosphere="soft"] {
 @media (max-width: 1100px) {
   html { background: var(--bg); }
   .wiki-sidebar {
-    background: var(--sidebar);
+    background: var(--rail-bg);
     backdrop-filter: none;
     box-shadow: none;
     border-radius: 0;
@@ -962,6 +963,14 @@ html[data-atmosphere="soft"] div.workflow-focus-review {
   border: 0;
   padding: 48px 28px;
 }
+.wiki-main[data-c-surface="library"] .wiki-empty.wiki-first-entry {
+  min-height: min(55dvh, 520px); padding-inline: var(--sp-4);
+  border: 1px dashed var(--line-strong); background: color-mix(in srgb, var(--panel) 56%, transparent); box-shadow: none;
+}
+.wiki-first-entry .ui-empty-icon { width: min(100%, 256px); height: auto; background: transparent; }
+.wiki-first-entry .jiva-landscape { width: 100%; }
+.wiki-first-entry h2 { font: 600 var(--fs-page)/var(--leading-tight) var(--font-display); }
+.wiki-first-entry .ui-empty-actions button { padding-inline: var(--sp-3); }
 
 /* —— Floating trays, popovers, menus, toasts: one C glass language (frosted, no hard borders) —— */
 .reference-tray,
@@ -1245,13 +1254,13 @@ html[data-atmosphere="soft"] div.workflow-focus-review {
 
 /* —— Settings: immersive glass sheet with a pill rail; no nested slabs —— */
 @media (min-width: 701px) {
-  .settings-dialog {
-    width: min(1120px, calc(100vw - 64px));
+  .wiki-dialog.settings-dialog {
+    width: min(1056px, calc(100vw - 48px));
     height: min(860px, calc(100dvh - 48px));
     max-height: none;
   }
   .settings-dialog[open] { display: flex; flex-direction: column; }
-  .settings-dialog .settings-layout { flex: 1; min-height: 0; }
+  .settings-dialog .settings-layout { flex: 1; min-height: 0; grid-template-columns: clamp(202px, 24vw, 236px) minmax(0, 1fr); }
   .settings-dialog .ui-dialog-header { padding: 22px 28px 14px; background: transparent; }
   .settings-dialog .ui-dialog-header h2 { font-size: 24px; font-weight: 600; }
   .settings-dialog .settings-nav {
@@ -1265,15 +1274,20 @@ html[data-atmosphere="soft"] div.workflow-focus-review {
   .settings-dialog .settings-nav button { border: 0; border-radius: var(--r-stage); }
   .settings-dialog .settings-nav button[aria-current] {
     border-color: transparent;
-    background: var(--glass-bg-strong);
-    box-shadow: var(--e-card-c);
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: none;
   }
   .settings-dialog .settings-content { padding: 0 24px 24px; background: transparent; }
   .settings-dialog .settings-content .settings-section { margin-bottom: 16px; }
   .settings-dialog fieldset { border: 0; padding: 0; margin-inline: 0; }
   .settings-dialog fieldset > legend { padding: 0; margin-bottom: 10px; font-weight: 600; }
   .settings-dialog fieldset + fieldset { margin-top: 18px; }
-  .settings-dialog .theme-option-description { padding-right: 22px; }
+  .settings-dialog .theme-option-description { padding-right: 0; }
+  .settings-dialog #settings-general .settings-section-header { padding: var(--sp-1) 0 0; }
+  .settings-dialog #settings-general .settings-section > .quota-settings { margin: var(--sp-4) 0; }
+  .settings-dialog #settings-general .settings-section .wiki-form-fields { padding-inline: 0; }
+  .settings-dialog .settings-toggle-row { padding-inline: 0; }
   .settings-dialog .settings-content :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea),
   .settings-dialog .settings-content .ui-select > button {
     border-color: transparent;

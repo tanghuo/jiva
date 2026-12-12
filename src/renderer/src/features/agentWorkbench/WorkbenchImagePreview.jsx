@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Minus, Plus, X } from 'lucide-react';
+import { Minus, Plus } from 'lucide-react';
 import Lightbox from 'yet-another-react-lightbox';
 import Inline from 'yet-another-react-lightbox/plugins/inline';
 import Zoom from 'yet-another-react-lightbox/plugins/zoom';
 import 'yet-another-react-lightbox/styles.css';
-import Dialog from '../../Dialog.jsx';
+import { DialogFrame } from '../../ui/ConfirmDialog.jsx';
 
 const isPreviewBackground = target => !target.closest('img, button, [role="status"], [role="alert"]');
 
@@ -24,7 +24,7 @@ export default function WorkbenchImagePreview({ title, closeLabel, src, alt, dim
   const { width, height } = dimensions || {};
   const sized = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0;
   const slide = { src, alt, ...(sized && { width, height }) };
-  return <Dialog open label={title} onClose={onClose} className="workbench-reference-dialog">
+  return <DialogFrame bare title={title} closeLabel={closeLabel} onClose={onClose} className="workbench-reference-dialog" headerClassName="workbench-preview-heading">
     <div className="workbench-reference-viewer"
       onPointerDownCapture={event => {
         backgroundPress.current = event.isPrimary && event.button === 0 && isPreviewBackground(event.target)
@@ -55,7 +55,6 @@ export default function WorkbenchImagePreview({ title, closeLabel, src, alt, dim
           }} />
       </div>
       <div ref={setToolbar} className="workbench-reference-tools" />
-      <button type="button" className="workbench-reference-close" aria-label={closeLabel} title={`${closeLabel}（Esc）`} onClick={onClose} autoFocus><X size={20} /></button>
     </div>
-  </Dialog>;
+  </DialogFrame>;
 }

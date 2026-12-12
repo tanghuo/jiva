@@ -45,6 +45,55 @@ async function setup(t, serverOptions = {}) {
   };
 }
 
+test("moving a note shows both relation endpoints and lets the user carry its reference", options, async t => {
+  const fixture = await setup(t), { page } = fixture;
+  const target = await fixture.api('spaces', 'POST', { name: '新项目' });
+  const note = await fixture.api('elements', 'POST', { body: '设计说明' });
+  const source = await fixture.api('elements', 'POST', { body: '原始引用' });
+  await fixture.api('relations', 'POST', { sourceId: note.id, targetId: source.id, name: '参考了' });
+  await page.goto(fixture.app.url + '#wiki');
+  await page.getByRole('button', { name: '打开内容：设计说明' }).click();
+  await openDetailMenu(page);
+  await page.getByRole('button', { name: '移动到…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '移动到空间' });
+  await dialog.getByText('将断开 1 条关联').click();
+  await dialog.getByRole('checkbox', { name: /设计说明 与 原始引用/ }).click();
+  assert.equal(await dialog.getByRole('group', { name: '一起移动' }).getByRole('checkbox', { name: '原始引用' }).isChecked(), true);
+  await dialog.getByRole('button', { name: '移动', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal((await fixture.api('elements?spaceId=' + target.id)).pagination.total, 2);
+  assert.equal((await fixture.api('elements/' + note.id + '/relations?spaceId=' + target.id)).relations[0].element.id, source.id);
+});
+
+test("the basket rejects a ninth image, still accepts notes and removes an image from an unsent prompt", options, async t => {
+  const fixture = await setup(t), { page } = fixture, ids = [];
+  for (let i = 0; i < 9; i++) {
+    const bytes = await sharp({ create: { width: 20, height: 20, channels: 3, background: { r: i * 25, g: 48, b: 64 } } }).png().toBuffer();
+    const response = await fetch(new URL('api/images', fixture.app.url), { method: 'POST', headers: { 'x-file-name': 'sample-' + i + '.png' }, body: bytes });
+    assert.ok(response.ok); ids.push((await response.json()).id);
+  }
+  const note = await fixture.api('elements', 'POST', { body: '补充文字' });
+  await page.context().addCookies([{ name: 'selfWikiReferences', value: encodeURIComponent(JSON.stringify({ ids: ids.slice(0, 8), collapsed: true })), url: fixture.app.url }]);
+  await page.goto(fixture.app.url + '#wiki');
+  const tray = trayFor(page);
+  await tray.getByRole('button', { name: /资料篮/ }).click();
+  await tray.getByText('图片 8 / 8 张，资料合计最多 12 份。').waitFor();
+  await addCard(page, ids[8]);
+  await tray.getByRole('alert').filter({ hasText: '最多携带 8 张图片' }).waitFor();
+  await addCard(page, note.id);
+  assert.deepEqual(await savedIds(page), [...ids.slice(0, 8), note.id]);
+  await tray.getByRole('button', { name: '带着资料问 Agent' }).click();
+  const sources = page.getByRole('group', { name: '引用资料' });
+  await sources.getByRole('button', { name: '移除引用 sample-0.png' }).click();
+  await sources.getByRole('button', { name: '移除引用 sample-0.png' }).waitFor({ state: 'detached' });
+  const sessionId = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('session');
+  const saved = await fixture.api('agent/sessions/' + sessionId);
+  assert.equal(saved.turns.length, 0);
+  assert.equal(saved.draft.attachments.length, 7);
+  assert.equal(saved.session.data.wikiSources.length, 8);
+  assert.ok(!saved.session.data.initialContext.includes('"reference":"wiki:' + ids[0] + '"'));
+});
+
 async function addCard(page, id) {
   await page.locator(`[data-element-id="${id}"]`).click({ button: "right" });
   await page.getByRole("menuitem", { name: "放进资料篮", exact: true }).click();
@@ -139,7 +188,12 @@ test("single image shortcut opens a focused draft and sends only its original on
   const note = await fixture.api("elements", "POST", { body: "资料篮里已有的文字" });
   const response = await fetch(new URL("api/images", fixture.app.url), { method: "POST", headers: { "x-file-name": "original.png" }, body: original });
   const image = await response.json();
-  await page.goto(fixture.app.url + "#wiki");
+  await page.goto(fixture.app.url + "#workbench");
+  const newImage = page.getByRole("button", { name: "新建生图对话", exact: true });
+  const prompt = page.getByLabel("任务内容");
+  await newImage.click();
+  await prompt.fill("另一份生图草稿");
+  await page.getByRole("button", { name: "全部内容", exact: true }).click();
   await addCard(page, note.id);
   const imageCard = page.locator(`[data-element-id="${image.id}"]`);
   await imageCard.click({ button: "right" });
@@ -158,7 +212,14 @@ test("single image shortcut opens a focused draft and sends only its original on
   assert.deepEqual(sent, []);
   assert.deepEqual(await savedIds(page), [note.id]);
   await page.getByRole("group", { name: "生图引擎" }).getByRole("button", { name: "Grok Build" }).click();
-  await page.getByLabel("任务内容").fill("把背景换成晴天");
+  await prompt.fill("把背景换成晴天");
+  await page.getByRole("link", { name: "工作流", exact: true }).click();
+  await page.getByRole("heading", { name: "工作流", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Agent 工作台", exact: true }).click();
+  await newImage.click();
+  await chip.locator("img").evaluate(img => img.decode());
+  assert.equal(await prompt.inputValue(), "把背景换成晴天");
+  assert.equal(await page.getByRole("button", { name: "Grok Build", exact: true }).getAttribute("aria-pressed"), "true");
   const originalRoute = `**/api/elements/${image.id}/image?*`;
   await page.route(originalRoute, route => route.fulfill({ status: 503 }));
   await page.getByRole("button", { name: "修改图片", exact: true }).click();
@@ -169,6 +230,9 @@ test("single image shortcut opens a focused draft and sends only its original on
   await page.getByRole("button", { name: "查看生成图片" }).waitFor();
   assert.equal(sessionCreations, 1);
   assert.deepEqual(sent, [[original]]);
+  await newImage.click();
+  assert.equal(await prompt.inputValue(), "另一份生图草稿");
+  assert.equal(await chip.count(), 0);
 });
 
 test("album preview shortcut uses the right-clicked filmstrip image", options, async t => {
@@ -330,7 +394,7 @@ test("entering the workbench revalidates complete references and a transient fai
   await page.getByRole('group', { name: '引用资料' }).getByRole('button', { name: '进入时读取最新参考', exact: true }).waitFor();
   assert.equal(requests, 3, "Entry must revalidate again after a successful retry");
   assert.deepEqual(await savedIds(page), []);
-  assert.equal(await page.getByRole("group", { name: "引用资料" }).getByRole("button").count(), 1);
+  assert.equal(await page.getByRole("group", { name: "引用资料" }).getByRole("button", { name: /^移除引用/ }).count(), 1);
 });
 
 test("renaming a confirmed relation through vocabulary settings preserves both endpoint groups", options, async (t) => {

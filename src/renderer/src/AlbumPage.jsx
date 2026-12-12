@@ -68,7 +68,6 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
   const aspectRatiosRef = useRef(new Map(savedReading.current?.ratios));
   const measuredMembershipRef = useRef(savedReading.current?.membershipKey || null);
   const previousOffsetsRef = useRef(null);
-  const seekingRef = useRef(false);
   const wheelMotionRef = useRef(null);
   const stripAnchorRef = useRef(savedReading.current?.anchor || null);
 
@@ -149,10 +148,8 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
     setStripScroll((prev) => (
       prev.top === next.top && prev.height === next.height && prev.width === next.width ? prev : next
     ));
-    if (!seekingRef.current) {
-      const atBottom = next.top > 0 && next.top + stage.clientHeight >= stage.scrollHeight - 1;
-      setStripIndex(atBottom ? Math.max(0, stripOffsets.length - 2) : stripIndexFromScroll(stripOffsets, next.top, next.height));
-    }
+    const atBottom = next.top > 0 && next.top + stage.clientHeight >= stage.scrollHeight - 1;
+    setStripIndex(atBottom ? Math.max(0, stripOffsets.length - 2) : stripIndexFromScroll(stripOffsets, next.top, next.height));
   }, [stripOffsets, items]);
 
   const readingSnapshot = useRef(null);
@@ -193,16 +190,19 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
     const stage = stripStageRef.current;
     const previous = previousOffsetsRef.current;
     previousOffsetsRef.current = stripOffsets;
-    if (!stage || layout !== "strip" || !previous || previous.length !== stripOffsets.length) return;
-    // Keep the same image in view when decoded dimensions or column width change.
-    const anchor = findStripIndexAtOffset(previous, stage.scrollTop);
-    const fraction = (stage.scrollTop - previous[anchor]) / Math.max(1, previous[anchor + 1] - previous[anchor]);
-    const oldTop = stage.scrollTop;
-    stage.scrollTop = stripOffsets[anchor] + fraction * (stripOffsets[anchor + 1] - stripOffsets[anchor]);
+    if (!stage || layout !== "strip" || !previous || previous === stripOffsets || previous.length !== stripOffsets.length) return;
+    // The browser may already have clamped scrollTop to the shorter grid.
+    // Interpret the last recorded position using the offsets it came from.
+    const oldTop = stripScroll.top;
+    const atBottom = oldTop > 0 && oldTop + stripScroll.height >= stripTotalHeight(previous) - 1;
+    const anchor = findStripIndexAtOffset(previous, oldTop);
+    const fraction = (oldTop - previous[anchor]) / Math.max(1, previous[anchor + 1] - previous[anchor]);
+    stage.scrollTop = atBottom ? stage.scrollHeight
+      : stripOffsets[anchor] + fraction * (stripOffsets[anchor + 1] - stripOffsets[anchor]);
     if (wheelMotionRef.current?.frame != null) {
       wheelMotionRef.current.target += stage.scrollTop - oldTop;
     }
-  }, [layout, stripOffsets]);
+  }, [layout, stripOffsets, stripScroll.top, stripScroll.height]);
 
   useLayoutEffect(() => {
     if (layout !== "strip" || viewerOpen || !items.length) return undefined;
@@ -220,11 +220,7 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
     };
     resizeReadingArea();
     syncStripMetrics();
-    const onScroll = () => {
-      if (seekingRef.current) return;
-      syncStripMetrics();
-    };
-    stage.addEventListener("scroll", onScroll, { passive: true });
+    stage.addEventListener("scroll", syncStripMetrics, { passive: true });
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncStripMetrics()) : null;
     ro?.observe(stage);
     const headerObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resizeReadingArea) : null;
@@ -233,7 +229,7 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
     }
     window.addEventListener("resize", resizeReadingArea);
     return () => {
-      stage.removeEventListener("scroll", onScroll);
+      stage.removeEventListener("scroll", syncStripMetrics);
       window.removeEventListener("resize", resizeReadingArea);
       ro?.disconnect();
       headerObserver?.disconnect();
@@ -326,14 +322,8 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
     wheelMotionRef.current?.cancel();
     const clamped = Math.max(0, Math.min(items.length - 0.0001, itemIndex));
     const item = Math.floor(clamped);
-    seekingRef.current = true;
-    setStripIndex(item);
     stage.scrollTop = stripOffsets[item] + (clamped - item) * (stripOffsets[item + 1] - stripOffsets[item]);
-    setStripScroll((prev) => ({ ...prev, top: stage.scrollTop }));
-    requestAnimationFrame(() => {
-      seekingRef.current = false;
-      syncStripMetrics();
-    });
+    syncStripMetrics();
   }
 
   function onStripItemLoad(itemId, event) {
