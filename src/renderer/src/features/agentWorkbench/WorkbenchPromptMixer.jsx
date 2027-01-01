@@ -32,9 +32,9 @@ function MixerDialog({ references, memory, state, previousPrompts, onClose, onUs
     needsLogin: engine === 'antigravity-image' && defaults?.account?.authRequired };
   const output = state[mode];
   let preview = isReverse && state.autoIterate ? undefined : output?.prompt;
-  if (isReverse && preview && references.length) {
-    const qwen = iteration.engine === 'comfyui-qwen';
-    preview = output.referenceCount ? rebindCharacter(preview, references.length, qwen, output.referenceCount)
+  if (isReverse && preview) {
+    const qwen = references.length > 0 && iteration.engine === 'comfyui-qwen';
+    preview = output.referenceCount ? rebindCharacter(preview, references.length || output.referenceCount, qwen, output.referenceCount)
       : characterBinding(references.length, qwen) + preview;
   }
   const material = poolForChoices(pool, choices);
@@ -70,7 +70,7 @@ function MixerDialog({ references, memory, state, previousPrompts, onClose, onUs
     if (saving) return;
     setSaving(true);
     try {
-      await savePromptToLibrary(output);
+      await savePromptToLibrary(isReverse ? { ...output, prompt: preview, referenceCount: references.length || output.referenceCount } : output);
       if (memory.getSnapshot()[mode] === output) memory.update({ [mode]: { ...output, saved: true } });
     } catch (failure) { setError(failure.message); }
     finally { setSaving(false); }
@@ -159,7 +159,7 @@ function MixerDialog({ references, memory, state, previousPrompts, onClose, onUs
         {isStory ? <small>已存入素材库</small> : <Button variant="ghost" size="sm" icon={output.saved ? Check : BookmarkPlus} disabled={output.saved || saving} onClick={saveQuick}>{output.saved ? '已存入素材库' : '存入素材库'}</Button>}
         <Button variant="ghost" size="sm" icon={copied === 'prompt' ? Check : Copy} onClick={() => copy(preview, 'prompt')}>{copied === 'prompt' ? '已复制提示词' : '复制提示词'}</Button></div></div>
       <p aria-label={isReverse ? '反推结果' : isStory ? '原创提示词' : '拼接结果'}>{preview}</p>
-      {isReverse ? output.referenceCount > 1 && <small>多张设定图均用于同一位主角。</small> :
+      {isReverse ? references.length > 1 && <small>多张设定图均用于同一位主角。</small> :
         output.order === null ? <small>这条存档使用了 {output.referenceCount} 张参考图，请按当时的顺序添加角色图。</small> :
         output.order !== referenceOrder(references) && <small>草稿的参考图已变动，请按生成时的图号核对角色。</small>}
     </section>}

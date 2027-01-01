@@ -243,6 +243,25 @@ test('repair the strongest composition, then reuse the rewritten prompt with onl
   assert.equal((await api('/prompt-library')).items.length, 0);
 });
 
+test('two missed outfit corrections trigger a character-only render within the requested budget', { timeout: 30000 }, async t => {
+  const { app, character, target, calls } = await imageIterationFixture(t);
+  const api = imageApi(() => app);
+  const { id } = await api('/sessions/image', { engine: 'grok-build' });
+  const path = '/sessions/' + id;
+  const sheet = (await api(path + '/attachments', character)).id;
+  const targetId = (await api(path + '/attachments', target)).id;
+  await api(path + '/image-iterations', { requestKey: randomUUID(), artifactIds: [sheet], targetId, rules: '反复穿搭偏差', limit: 4, guided: true });
+  for (let i = 0; i < 300 && (await api(path)).session.state !== 'ready'; i++) await delay(40);
+  const { imageIterations: [run], turns } = await api(path);
+  assert.equal(run.reason, '已达到目标', JSON.stringify(run));
+  assert.deepEqual(calls.map(item => item.images.length), [2, 3, 3, 1]);
+  assert.deepEqual(calls[3].images, [character]);
+  assert.equal(turns[3].input.iteration.restartFocus, '主角服饰');
+  assert.equal(turns[3].input.text, turns[2].input.text);
+  assert.doesNotMatch(calls[3].prompt, /第 2 张|底图|构图参考/);
+  assert.equal(run.bestTurnId, turns[3].id);
+});
+
 test('switching engines and replacing images keeps one conversation, independent comparisons and the draft', { timeout: 45000 }, async t => {
   const { app, character, target, calls, codexCalls } = await imageIterationFixture(t);
   const api = imageApi(() => app);
@@ -343,8 +362,11 @@ test('a plain redraw can try another engine without replacing the original Codex
     assert.fail('image turn did not finish');
   };
   const input = { text: '平静的蓝色海面', requestKey: randomUUID() };
-  const first = await api(path + '/turns', input);
+  const first = await api(path + '/turns', { ...input, imageGuide: { targetId: 12345, instruction: '伪造的附加说明' } });
   const before = await wait();
+  assert.equal(before.turns[0].input.imageGuide, undefined);
+  assert.equal(codexCalls[0].text, input.text);
+  assert.deepEqual(codexCalls[0].images, []);
   assert.ok(before.session.engineSessionId);
   const redraw = { requestKey: randomUUID(), sourceTurnId: first.id, count: 1 };
   await api(path + '/image-redraws', { ...redraw, imageEngine: 'comfyui-qwen' }, 400);

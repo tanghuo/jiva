@@ -405,7 +405,7 @@ test('reverse image slots open the active library and accept ordered album and s
 });
 
 test('a reusable scene can be extracted without a character image, but trials still require one', { skip: !executablePath, timeout: 25000 }, async t => {
-  const { app, target, calls } = await imageIterationFixture(t);
+  const { app, target, character, calls } = await imageIterationFixture(t);
   const browser = await chromium.launch({ executablePath, headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -430,6 +430,14 @@ test('a reusable scene can be extracted without a character image, but trials st
   await button('取回提示词').click();
   await button('填入草稿').click();
   assert.equal(await page.getByLabel('任务内容').inputValue(), scene);
+  await page.getByLabel('任务内容').fill('');
+  await page.getByLabel('选择附件文件').setInputFiles({ name: 'new-role.png', mimeType: 'image/png', buffer: character });
+  await button('提示词生成器').click();
+  await button('生成器素材库').click();
+  await button('取回提示词').click();
+  assert.equal(await result.textContent(), original);
+  await button('填入草稿').click();
+  assert.equal(await page.getByLabel('任务内容').inputValue(), original);
   assert.equal(calls.length, 0);
 });
 

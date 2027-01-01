@@ -26,14 +26,14 @@ function restoreTrials(run, turns, turnId = run.bestTurnId) {
   const branches = new Map(), history = [];
   let best, qwenParameters;
   for (const { id, input } of turns) {
-    const { round, fromRound, focus, replacement, recomposed } = input.iteration;
+    const { round, fromRound, focus, replacement, recomposed, restartFocus } = input.iteration;
     const prior = recomposed ? [] : branches.get(fromRound) ?? run.initialNotes ?? [];
-    const detail = replacement?.detail ?? (focus && !recomposed && input.text.slice(input.text.lastIndexOf('\n') + 1));
+    const detail = replacement?.detail ?? (focus && !recomposed ? input.text.slice(input.text.lastIndexOf('\n') + 1) : undefined);
     const notes = focus ? prior.filter(note => note.focus !== focus) : prior;
     if (detail && !replacement) notes.push({ focus, detail });
     branches.set(round, notes);
     const review = reviews.get(id);
-    history.push({ round, fromRound, ...(focus && { focus, detail }), recomposed, bestRound: review?.bestRound,
+    history.push({ round, fromRound, focus: focus || input.imageGuide?.focus, detail, recomposed, restartFocus, bestRound: review?.bestRound,
       issues: review?.issues, outfitMismatches: review?.outfit?.mismatches, rationale: review?.rationale });
     if (id === turnId) {
       best = { round, prompt: input.text, notes };
@@ -69,13 +69,16 @@ export function createImageIterations({ repo, tasks, mixer, submit, cancelTurn, 
       const analyze = async options => {
         signal.throwIfAborted();
         ready();
-        const result = await mixer.compare({ target, rules, qwen: engine === 'comfyui-qwen' && !guided, selection: run.selection, ...options },
+        const result = await mixer.compare({ target, rules, guided, qwen: engine === 'comfyui-qwen' && !guided, selection: run.selection, ...options },
           AbortSignal.any([signal, AbortSignal.timeout(180000)]));
         signal.throwIfAborted();
         return result;
       };
       const characters = [];
       for (const artifactId of artifactIds) characters.push(await preview(artifactId));
+      // Old groups may have no individual ratings. Include the fresh assessment
+      // of the incumbent without changing any historical verdict.
+      const ranked = new Map(run.reviews.filter(item => item.ratings).map(item => [item.turnId, item]));
       const prepare = (restored, notes, previous) => analyze({
         previous: { original: restored.original, notes, referenceCount: previous.artifactIds.length },
         referenceCount: artifactIds.length,
@@ -83,16 +86,22 @@ export function createImageIterations({ repo, tasks, mixer, submit, cancelTurn, 
       // A better composition with imperfect clothing gets one repair attempt.
       // It can only become the recommendation after the usual comparison.
       async function repairComposition() {
-        if (!guided || !run.compositionTurnId || run.compositionTurnId === run.bestTurnId) return;
-        const review = run.reviews.find(item => item.turnId === run.compositionTurnId);
+        if (!guided || !run.compositionTurnId || run.compositionTurnId === run.bestTurnId ||
+          !best.issues.length && !best.outfit.mismatches.length) return;
+        const review = ranked.get(run.compositionTurnId);
         if (!review?.outfit?.mismatches.length) return;
         const restored = restoreTrials(run, repo.iterationInputs(id, run.key), review.turnId);
         const fromRound = restored.best.round;
         if (history.some(item => item.fromRound === fromRound && item.focus === '主角服饰')) return;
         const correction = outfitCorrection(review.outfit);
         const notes = [...restored.best.notes.filter(note => note.focus !== correction.focus), correction];
-        const prepared = await prepare(restored, notes, run);
-        return { ...prepared, fromRound, focus: correction.focus, baseTurnId: review.turnId };
+        try {
+          const prepared = await prepare(restored, notes, run);
+          return { ...prepared, fromRound, focus: correction.focus, baseTurnId: review.turnId };
+        } catch (error) {
+          // A full or unusable alternate prompt must not block the winning branch.
+          if (error.code !== 'INVALID_PROMPT') throw error;
+        }
       }
       let original, trial, best, history = [];
       const afterRound = run.continuation?.afterRound ?? 0;
@@ -111,6 +120,8 @@ export function createImageIterations({ repo, tasks, mixer, submit, cancelTurn, 
           const review = await analyze({ characters, original, current: best, history });
           best.outfit = review.outfit;
           best.issues = review.issues;
+          ranked.set(run.bestTurnId, { turnId: run.bestTurnId, ratings: review.ratings, outfit: review.outfit });
+          Object.assign(run, selectAlternatives([...ranked.values()], run.bestTurnId));
           trial = review.next ?? { prompt: best.prompt, notes: best.notes, fromRound: best.round, focus: '' };
         } else {
           // A different character starts its own comparison, keeping the verified scene.
@@ -123,15 +134,16 @@ export function createImageIterations({ repo, tasks, mixer, submit, cancelTurn, 
       }
       for (let round = afterRound + 1; round <= limit; round++) {
         signal.throwIfAborted();
-        if (!trial.recomposed && best) trial = await repairComposition() ?? trial;
+        if (!trial.recomposed && !trial.restartFocus && best) trial = await repairComposition() ?? trial;
         signal.throwIfAborted();
-        const { prompt, notes, fromRound, focus, recomposed, replacement } = trial;
-        const baseTurnId = guided && !recomposed && (trial.baseTurnId ?? run.bestTurnId);
-        const guide = guided && imageGuide(engine, artifactIds.length, { targetId,
-          focus: focus || (best?.outfit.mismatches.length ? '主角服饰' : best?.issues[0]?.focus),
+        const { prompt, notes, fromRound, focus, recomposed, restartFocus, replacement } = trial;
+        const baseTurnId = guided && !recomposed && !restartFocus && (trial.baseTurnId ?? run.bestTurnId);
+        const characterOnly = restartFocus === '主角服饰' || restartFocus === '主角外观';
+        const guide = guided && imageGuide(engine, artifactIds.length, { ...(characterOnly ? { characterOnly } : { targetId }),
+          focus: restartFocus || focus || (best?.outfit.mismatches.length ? '主角服饰' : best?.issues[0]?.focus),
           ...(baseTurnId && { baseId: imageId(baseTurnId), baseRound: fromRound }) });
         const iteration = { key: run.key, round, ...(fromRound && { fromRound, focus }),
-          ...(recomposed && { recomposed }), ...(replacement && { replacement }) };
+          ...(recomposed && { recomposed }), ...(restartFocus && { restartFocus }), ...(replacement && { replacement }) };
         const turn = submit(id, { text: prompt, artifactIds, imageGuide: guide, imageEngine: engine, qwenParameters,
           freshImageContext: engine === 'codex-cli', requestKey: randomUUID() }, iteration);
         run.lastTurnId = turn.id;
@@ -142,7 +154,7 @@ export function createImageIterations({ repo, tasks, mixer, submit, cancelTurn, 
           return;
         }
         signal.throwIfAborted();
-        const current = { round, fromRound, focus, replacement, recomposed, prompt, notes,
+        const current = { round, fromRound, focus: focus || guide?.focus, replacement, recomposed, restartFocus, prompt, notes,
           original: trial.original ?? best?.original ?? original, image: await preview(imageId(turn.id)) };
         const review = await analyze({ characters, original, current, best, history, last: round === limit });
         if (review.preferCurrent) {
@@ -151,14 +163,16 @@ export function createImageIterations({ repo, tasks, mixer, submit, cancelTurn, 
         }
         run.reviews.push({ turnId: turn.id, bestRound: best.round, rationale: review.rationale,
           ratings: review.ratings, issues: review.issues, outfit: review.outfit });
-        Object.assign(run, selectAlternatives(run.reviews, run.bestTurnId));
+        ranked.set(turn.id, run.reviews.at(-1));
+        Object.assign(run, selectAlternatives([...ranked.values()], run.bestTurnId));
         if (review.satisfied || round === limit) {
           run.state = 'completed';
           run.reason = review.satisfied ? '已达到目标' : best.outfit.mismatches.length
             ? '已到设定轮数，主角服饰仍与设定图不符' : `已到设定轮数，推荐图仍有偏差 · ${best.issues[0].focus}`;
           return;
         }
-        history.push({ round, fromRound, focus, recomposed, detail: replacement?.detail ?? (focus && !recomposed && notes.at(-1)?.detail), bestRound: best.round,
+        history.push({ round, fromRound, focus: current.focus, recomposed, restartFocus,
+          detail: replacement?.detail ?? (focus && !recomposed ? notes.at(-1)?.detail : undefined), bestRound: best.round,
           issues: review.issues, outfitMismatches: review.outfit.mismatches, rationale: review.rationale });
         trial = review.next;
         repo.saveImageIteration(id, run);

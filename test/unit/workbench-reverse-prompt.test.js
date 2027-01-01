@@ -95,6 +95,32 @@ test('quality defects block satisfaction without writing trial-specific anatomy 
   }
 });
 
+test('a serious framing error takes precedence over a minor rendering defect', async () => {
+  const result = await reversePrompt(async (_, schema) => schema.properties.choice ? { choice: 1 }
+    : { ...review, composition: { ...matched, 人物大小: '严重偏差', 画面美感: '明显偏差' } }, comparison);
+  assert.equal(result.next.focus, '人物大小');
+  assert.equal(result.next.prompt, original + '\n' + scale.detail);
+});
+
+test('repeated character and quality failures drop the base without rewriting the scene', async () => {
+  for (const focus of ['主角外观', '主角服饰', '人体结构']) {
+    const clothes = focus === '主角服饰';
+    const issues = clothes ? [] : [{ focus, level: '明显偏差' }];
+    const outfitMismatches = clothes ? ['配饰'] : [];
+    const history = [{ round: 2, fromRound: 1, bestRound: 2, focus, issues, outfitMismatches }];
+    const best = { ...current, round: 2, issues, outfit: { visible: ['配饰'], mismatches: outfitMismatches } };
+    const trial = { ...current, round: 3, fromRound: 2, focus };
+    const { next } = await reversePrompt(async (_, schema) => {
+      assert.ok(schema.properties.composition);
+      return { ...review, composition: clothes ? matched : { ...matched, [focus]: '明显偏差' },
+        outfit: clothes ? { ...outfit, 配饰: '不符' } : outfit };
+    }, { ...comparison, guided: true, history, current: trial, best });
+    assert.equal(next.restartFocus, focus);
+    assert.equal(next.prompt, original);
+    assert.deepEqual(next.notes, []);
+  }
+});
+
 test('one target-only extraction keeps all secondary people and asks for visible geometry, independent of the character sheets', async () => {
   const requests = [];
   const run = async (brief, schema, images) => {
@@ -175,6 +201,22 @@ test('clothing used to locate the lead never enters either prompt paragraph, but
   for (const bad of ['主角的蓝色西装', '她的白色长裙', '米色吊带', '黑色长靴', '深蓝色女式外套']) {
     await assert.rejects(reversePrompt(async () => ({ subject, scene: scene + bad, remove: [],
       supportingOutfits: [...supportingOutfits, bad] }), input), { code: 'INVALID_PROMPT' });
+  }
+});
+
+test('a hair color in the locator is removed from both paragraphs and legacy adjustments, keeping supporting characters', async () => {
+  const input = { target: 'target', rules: '只替换左侧银色长发的女性', referenceCount: 1 };
+  const trait = '留着银色长发，', leak = '主角留着银发。';
+  const clean = async (_, schema, images) => {
+    if (images.length) return { subject: subject.replace('主角', '主角' + trait), scene: leak + scene, supportingOutfits };
+    assert.ok(schema.properties.remove);
+    return schema.properties.supportingOutfits ? { remove: [leak], supportingOutfits } : { remove: [trait] };
+  };
+  assert.equal((await reversePrompt(clean, input)).prompt, original);
+  const previous = { original: original + leak, referenceCount: 1, notes: [scale, { focus: '光影', detail: '银色长发逆光。' }] };
+  assert.equal((await reversePrompt(clean, { ...input, previous })).prompt, original + '\n' + scale.detail);
+  for (const ref of ['参考原图', '见图一', '按<image3>绘制']) {
+    await assert.rejects(reversePrompt(async () => ({ subject, scene: scene + ref, supportingOutfits }), input), { code: 'INVALID_PROMPT' });
   }
 });
 

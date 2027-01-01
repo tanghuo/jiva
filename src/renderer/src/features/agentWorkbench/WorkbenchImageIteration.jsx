@@ -20,7 +20,7 @@ export function withImageIterations(groups, iterations) {
 }
 
 export function IterationRound({ turn, run, onPromptMenu, reuse, children }) {
-  const { round, fromRound, focus, recomposed } = turn.input.iteration;
+  const { round, fromRound, focus, recomposed, restartFocus } = turn.input.iteration;
   const guide = turn.input.imageGuide;
   const change = promptChange(turn.input.text, turn.input.iteration);
   const review = run.reviews.find(item => item.turnId === turn.id);
@@ -30,8 +30,9 @@ export function IterationRound({ turn, run, onPromptMenu, reuse, children }) {
       <strong>第 {round} 轮</strong>
       {(fromRound || guide) && <div className="iteration-round-info">
         {fromRound && <span>{recomposed ? `基于第 ${fromRound} 轮，针对${focus}重写提示词`
+          : restartFocus ? `沿用第 ${fromRound} 轮提示词，停用底图重画${restartFocus}`
           : focus ? `基于第 ${fromRound} 轮，细化${focus}` : `沿用第 ${fromRound} 轮提示词重新试画`}</span>}
-        {guide && <span>{[guide.targetId && '目标图构图', guide.baseId && `第 ${guide.baseRound} 轮底图`].filter(Boolean).join(' · ')}</span>}
+        {guide && <span>{[guide.characterOnly && '仅角色图', guide.targetId && '目标图构图', guide.baseId && `第 ${guide.baseRound} 轮底图`].filter(Boolean).join(' · ')}</span>}
       </div>}
       {run.bestTurnId === turn.id && <span className="iteration-best">{outfit?.mismatches.length
         ? '服饰待修正' : <><Star size={14} fill="currentColor" />{run.state === 'running' ? '当前最佳' : 'Agent 推荐'}</>}</span>}
