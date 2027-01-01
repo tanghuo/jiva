@@ -2,7 +2,7 @@ import { createAcpWorkbenchEvents } from './acpWorkbenchEvents.js';
 import { acpFileReferences } from './workbenchFileReferences.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startAntigravityAcp, antigravityVersion } from '../executors/antigravityProcess.js';
+import { startAntigravityAcp, initializeAntigravityAcp } from '../executors/antigravityProcess.js';
 import { acquireExternalResource } from '../executors/resourceGate.js';
 
 function options(config) {
@@ -18,11 +18,6 @@ export function antigravityModels(session) {
   const current = selector?.currentValue || session.models?.currentModelId;
   return { models, defaultModel: models.some(model => model.id === current) ? current : models[0].id };
 }
-async function initialize(client) {
-  const init = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'jiva-workbench', version: '1' } });
-  if (init.protocolVersion !== 1 || init.agentInfo?.name !== 'antigravity-acp' || init.agentInfo.version !== antigravityVersion) throw new Error(`Antigravity ACP 版本未验证，请使用 ${antigravityVersion}`);
-  return init;
-}
 export async function describeAntigravityWorkbench(settings = {}, { cwd, signal, authenticate = false } = {}) {
   const release = await acquireExternalResource('antigravity', signal);
   try {
@@ -30,7 +25,7 @@ export async function describeAntigravityWorkbench(settings = {}, { cwd, signal,
       let client;
       try {
         client = await startAntigravityAcp(settings, { cwd, signal });
-        const init = await initialize(client);
+        const init = await initializeAntigravityAcp(client);
         if (authenticate) {
           if (!init.authMethods?.some(method => method.id === 'oauth-personal')) throw new Error('此 Antigravity 不支持个人 Google 账号认证');
           await client.request('authenticate', { methodId: 'oauth-personal' }, 180000);
@@ -89,7 +84,7 @@ export async function openAntigravityWorkbench(settings, { cwd, neutralCwd, sess
         return { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } };
       },
     });
-    const init = await initialize(client);
+    const init = await initializeAntigravityAcp(client);
     if (sessionId && init.agentCapabilities?.loadSession !== true) throw new Error('Antigravity 未声明支持会话恢复');
     const response = await client.request(sessionId ? 'session/load' : 'session/new', { cwd, mcpServers: [], ...(sessionId && { sessionId }) }, 60000);
     thread = sessionId || response.sessionId;

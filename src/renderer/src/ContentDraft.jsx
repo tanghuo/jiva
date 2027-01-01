@@ -1,12 +1,11 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ImageIcon, FileText, Video, X, Check } from "lucide-react";
 import { maxElementBody } from "../../shared/domain/elements.js";
 import TagInput from "./TagInput.jsx";
-import { Segmented } from "./ui/Tabs.jsx";
+import NoteField, { NoteMode } from "./NoteField.jsx";
 import { savedContentStatus } from "./contentDrafts.js";
-const MarkdownPreview = lazy(() => import("./features/agentWorkbench/WorkbenchMarkdown.jsx"));
 
-export default function ContentDraft({ entry, index, single = false, busy, saving, onChange, onRemove }) {
+export default function ContentDraft({ entry, tagListId, index, single = false, busy, saving, onChange, onRemove }) {
   const [preview, setPreview] = useState("");
   const [previewFailed, setPreviewFailed] = useState(false);
   const [showTags, setShowTags] = useState(false);
@@ -38,20 +37,18 @@ export default function ContentDraft({ entry, index, single = false, busy, savin
   }, [entry.file]);
   return <article className={`wiki-content-draft${single ? " is-single" : ""}`} aria-label={`${label}内容 ${index + 1}`}>
     <header><span>{video ? <Video size={16} /> : image ? <ImageIcon size={16} /> : <FileText size={16} />}{label}{single ? "" : ` ${index + 1}`}{entry.sourceName && !image && !video ? ` · ${entry.sourceName}` : ""}</span>
-      {!image && !video && <Segmented className="wiki-draft-text-tools" label="文字显示方式"
-        items={[{ value: false, label: "编辑" }, { value: true, label: "预览" }]}
-        value={Boolean(entry.preview)} onChange={(preview) => onChange({ preview })} />}
+      {!image && !video && <NoteMode preview={entry.preview} onChange={preview => onChange({ preview })} disabled={busy || entry.loading} />}
       {entry.saved ? <span className="wiki-draft-saved"><Check size={15} />{savedContentStatus(entry.saved)}</span>
         : <button type="button" className="icon-only" disabled={busy} aria-label={`移除待保存内容 ${index + 1}`} onClick={onRemove}><X size={15} /></button>}
     </header>
     {image || video ? <div className="wiki-draft-image"><div>{video ? preview ? <video src={preview} controls preload="metadata" aria-label={entry.file.name} /> : <Video size={26} /> : preview && !previewFailed ? <img src={preview} alt={entry.file.name} onError={() => setPreviewFailed(true)} /> : <ImageIcon size={26} />}</div>
       <p><span>{entry.file.name}</span><small>{video ? `${(entry.file.size / 1024 / 1024).toFixed(1)} MiB` : `${(entry.file.size / 1024).toFixed(1)} KB`}</small></p></div>
       : <>
-        {entry.loading ? <p role="status">正在读取文件…</p> : entry.preview ? <div className="wiki-draft-markdown" role="region" aria-label="Markdown 预览"><Suspense fallback={<p role="status">正在加载预览…</p>}><MarkdownPreview>{entry.body || "暂无内容"}</MarkdownPreview></Suspense></div> : <textarea id={`draft-${entry.key}`} aria-label="文字" rows={single ? 12 : 3} maxLength={maxElementBody} value={entry.body} disabled={disabled} autoFocus
-        placeholder="输入文字或 Markdown…" onChange={(event) => onChange({ body: event.target.value, error: "", importError: false })} />}</>}
+        {entry.loading ? <p role="status">正在读取文件…</p> : <NoteField id={`draft-${entry.key}`} body={entry.body}
+          preview={entry.preview} single={single} disabled={disabled} onChange={body => onChange({ body, error: "", importError: false })} />}</>}
     {(!single || entry.tags.tags.length > 0 || entry.tags.draft) && <details className="wiki-draft-tags" onToggle={(event) => setShowTags(event.currentTarget.open)}>
       <summary>单独加标签{entry.tags.tags.length ? ` · ${entry.tags.tags.join("、")}` : ""}</summary>
-      {showTags && <TagInput label="此项标签" value={entry.tags} disabled={disabled} onChange={(tags) => onChange({ tags, error: "" })} />}
+      {showTags && <TagInput sharedListId={tagListId} label="此项标签" value={entry.tags} disabled={disabled} onChange={(tags) => onChange({ tags, error: "" })} />}
     </details>}
     {saving && <p className="wiki-muted" role="status">正在保存这项内容…</p>}
     {entry.error && <p className="wiki-error" role="alert">{entry.error}</p>}

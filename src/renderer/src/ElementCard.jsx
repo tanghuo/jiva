@@ -1,10 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { BookOpen, Copy, ImageIcon, RotateCcw } from "lucide-react";
+import { BookOpen, Copy, Ellipsis, ImageIcon, RotateCcw } from "lucide-react";
 import { preloadImage } from "./imagePreload.js";
 import VideoCardPreview from "./VideoCardPreview.jsx";
 import { apiUrl } from "./api.js";
 import { elementLabel, imagePreviewWidths } from "../../shared/domain/elements.js";
 import { learningTopic } from "../../shared/domain/learning.js";
+import { literalMatches, matchExcerpt, notePreview } from "./libraryText.js";
+import MarkedText from "./MarkedText.jsx";
 import './learning.css';
 
 // Keep measured proportions across filter changes without retaining decoded images.
@@ -45,38 +47,45 @@ function noteTint(tags = [], face) {
   return "neutral";
 }
 
-function noteHeading(element, fallback) {
-  const explicit = String(element.title || "").trim();
-  if (explicit) return explicit.length > 40 ? `${explicit.slice(0, 40)}…` : explicit;
-  const body = (element.body || "").trim();
-  if (!body) return fallback;
-  const line = (body.split(/\n/).find((part) => part.trim()) || fallback).trim();
-  const cut = line.search(/[，。！？,.!?；;]/);
-  const sentence = (cut >= 0 ? line.slice(0, cut) : line).trim() || line;
-  return sentence.length > 40 ? `${sentence.slice(0, 40)}…` : sentence;
+function CardTags({ element, query, album = false }) {
+  const tags = element.tags || [];
+  if (!tags.length) return null;
+  const shown = tags.slice(0, album ? 3 : 2);
+  if (query && !shown.some(tag => literalMatches(tag, query, 1).length)) {
+    const matched = tags.find(tag => literalMatches(tag, query, 1).length);
+    if (matched) shown[shown.length - 1] = matched;
+  }
+  return <div className={`wiki-card-tags${album ? " is-below" : ""}`} title={tags.join(" · ")}>
+    {shown.map(tag => <span className="wiki-tag" key={tag}>
+      <MarkedText text={tag} query={query} />
+      {element.aiTags?.some(a => a.name === tag) && <span className="ai-source" title="AI 添加，打开内容查看整理记录">AI</span>}
+    </span>)}
+    {tags.length > shown.length && <span className="wiki-card-tag-count">+{tags.length - shown.length}</span>}
+  </div>;
 }
 
-function noteBodyPreview(element, heading) {
-  const body = (element.body || "").trim();
-  if (!body) return "";
-  const clipped = heading.endsWith("…") ? heading.slice(0, -1) : heading;
-  let rest = body;
-  if (rest === heading || rest === clipped) return "";
-  if (clipped && rest.startsWith(clipped)) {
-    rest = rest.slice(clipped.length).replace(/^[，。！？,.!?\s；;：:]+/, "").trim();
-  } else if (heading && rest.startsWith(heading)) {
-    rest = rest.slice(heading.length).replace(/^[，。！？,.!?\s；;：:]+/, "").trim();
-  }
-  const lines = rest.split(/\n/);
-  if (lines[0] && (lines[0].trim() === clipped || lines[0].trim() === heading)) {
-    rest = lines.slice(1).join("\n").trim();
-  }
-  return rest;
-}
-
-export default function ElementCard({ element, onOpen, onRestore, onSelect, selected = false, disabled, loading = "lazy" }) {
-  const title = elementLabel(element);
+function NotePreview({ element, face, title, query }) {
   const topic = learningTopic(element);
+  const { heading, preview } = topic
+    ? { heading: topic.title, preview: topic.goal || topic.question || topic.next }
+    : notePreview(element, query);
+  return <div className="wiki-card-text">
+    {topic ? <p className="wiki-card-note-kind"><BookOpen size={13} />{topic.status === "clarifying" ? "学习 · 待澄清" : "学习主题"}</p>
+      : face === "prompt" ? <p className="wiki-card-note-kind">提示词</p>
+      : face === "material" ? <p className="wiki-card-note-kind"><BookOpen size={13} />资料</p> : null}
+    <strong className="wiki-card-note-title"><MarkedText text={heading || title} query={query} /></strong>
+    {preview && <p className="wiki-card-note-body"><MarkedText text={preview} query={query} /></p>}
+    {topic && topic.steps.length > 0 && <div className="wiki-card-learning-progress">
+      <span>学习路径 {topic.completed} / {topic.steps.length}</span>
+      <progress aria-label="学习路径完成进度" value={topic.completed} max={topic.steps.length} />
+    </div>}
+  </div>;
+}
+
+export default function ElementCard({ element, onOpen, onRestore, onMenu, onSelect, selected = false, disabled, loading = "lazy", query = "" }) {
+  const title = elementLabel(element);
+  const filename = element.image?.originalName || element.video?.originalName;
+  const matchedFilename = !element.deletedAt && matchExcerpt(filename, query, 10, 30);
   const image = element.kind === "image";
   const canPreview = image && (!element.deletedAt || Boolean(element.image.thumbnailUrl));
   const thumbnailUrl = element.image?.thumbnailUrl || `/api/elements/${element.id}/thumbnail`;
@@ -88,8 +97,14 @@ export default function ElementCard({ element, onOpen, onRestore, onSelect, sele
   const [requested, setRequested] = useState(loading === "eager");
   useLayoutEffect(() => {
     if (!canPreview) return;
+    // React Activity detaches refs in a hidden workspace. A completed load may
+    // have missed its commit there and the browser won't emit load twice.
+    const img = imageNode.current;
+    if (img?.complete && img.naturalWidth) {
+      if (preview === "loading") showPreview(img);
+      return;
+    }
     if (loading === "eager") { setRequested(true); return; }
-    if (imageNode.current?.complete && imageNode.current.naturalWidth) return;
     setRequested(false);
     const finish = preloadImage(card.current, () => setRequested(true));
     finishPreload.current = finish;
@@ -112,6 +127,9 @@ export default function ElementCard({ element, onOpen, onRestore, onSelect, sele
     // Decode while the card is still ahead of the viewport, not during the next scroll paint.
     try { await img.decode(); } catch { /* onError handles broken responses; a changed src can also interrupt decode. */ }
     finish?.();
+    showPreview(img);
+  }
+  function showPreview(img) {
     if (imageNode.current !== img || !img.complete || !img.naturalWidth) return;
     const ratio = (element.image?.width && element.image?.height ? element.image.width / element.image.height : imageRatio) || previewRatios.get(element.id) || img.naturalWidth / img.naturalHeight;
     previewRatios.delete(element.id);
@@ -138,15 +156,19 @@ export default function ElementCard({ element, onOpen, onRestore, onSelect, sele
             <span className="wiki-album-count" aria-label={`${element.album?.itemCount || 0} 张`}>▣ {element.album?.itemCount || 0}</span>
           </div>
           <div className="wiki-album-card-meta">
-            <strong className="wiki-album-card-title">{element.album?.title || title}</strong>
-            {element.tags?.length > 0 && <div className="wiki-card-tags is-below" title={element.tags.join(" · ")}>{element.tags.slice(0, 3).map((tag) => <span className="wiki-tag" key={tag}>{tag}</span>)}{element.tags.length > 3 && <span className="wiki-card-tag-count">+{element.tags.length - 3}</span>}</div>}
+            <strong className="wiki-album-card-title"><MarkedText text={element.album?.title || title} query={query} /></strong>
+            <CardTags element={element} query={query} album />
           </div>
         </div>
       : image ? <div className={`wiki-card-image${imageRatio ? " has-ratio" : ""}`} style={imageRatio ? { "--wiki-image-ratio": imageRatio } : undefined}>{!canPreview ? <ImageIcon size={34} /> : preview === "error" ? <span className="wiki-card-image-error"><ImageIcon size={24} />预览无法加载</span> : <>{previewSize && requested && <img ref={imageNode} key={attempt} src={sizedThumbnail(400)} srcSet={imagePreviewWidths.map((width) => `${sizedThumbnail(width)} ${width}w`).join(", ")} sizes={previewSize} alt={title} loading="eager" decoding="async" onLoad={loaded} onError={() => { finishPreload.current?.(); setPreview("error"); }} />}{pending && <span className="wiki-card-image-loading" aria-hidden="true"><ImageIcon size={24} />正在加载预览…</span>}</>}</div>
         : element.kind === "video" ? <VideoCardPreview key={element.id} element={element} disabled={disabled || Boolean(onSelect)} />
-          : <div className="wiki-card-text">{topic ? <p className="wiki-card-note-kind"><BookOpen size={13} aria-hidden="true" />{topic.status === 'clarifying' ? '学习 · 待澄清' : '学习主题'}</p> : face === "prompt" ? <p className="wiki-card-note-kind">提示词</p> : face === "material" ? <p className="wiki-card-note-kind"><BookOpen size={13} aria-hidden="true" /> 资料</p> : <span className="wiki-card-note-quote" aria-hidden="true">“</span>}{(() => { const heading = topic?.title || noteHeading(element, title); const preview = topic ? topic.goal || topic.question || topic.next : noteBodyPreview(element, heading); return <><strong className="wiki-card-note-title">{heading}</strong>{preview ? <p className="wiki-card-note-body">{preview}</p> : null}</>; })()}{topic && topic.steps.length > 0 && <div className="wiki-card-learning-progress"><span>学习路径 {topic.completed} / {topic.steps.length}</span><progress aria-label="学习路径完成进度" value={topic.completed} max={topic.steps.length} /></div>}</div>}
-      {element.kind !== "album" && element.tags?.length > 0 && <div className="wiki-card-tags" title={element.tags.join(" · ")}>{element.tags.slice(0, 2).map((tag) => <span className="wiki-tag" key={tag}>{tag}{element.aiTags?.some((a) => a.name === tag) && <span className="ai-source" title="AI 添加，打开内容查看整理记录">AI</span>}</span>)}{element.tags.length > 2 && <span className="wiki-card-tag-count">+{element.tags.length - 2}</span>}</div>}
+          : <NotePreview element={element} face={face} title={title} query={query} />}
+      {element.kind !== "album" && <CardTags element={element} query={query} />}
+      {matchedFilename && <span className="wiki-match-file" title={filename}><MarkedText text={matchedFilename} query={query} /></span>}
     </button>
+    {onMenu && !onSelect && !element.deletedAt && element.kind !== "album" &&
+      <button className="wiki-card-more icon-only" type="button" disabled={disabled} aria-haspopup="menu"
+        title="内容操作" aria-label={`内容操作：${title}`} onClick={event => onMenu(event, element)}><Ellipsis size={17} /></button>}
     {element.copyCount > 0 && <div className={`wiki-card-copy-count${face === "prompt" ? " is-prompt-count" : ""}`} title="累计复制成功次数；历史未记录的操作不计入，相似堆叠仅显示当前封面内容的次数。"><Copy size={12} aria-hidden="true" />复制 {element.copyCount} 次</div>}
     {element.material && element.kind !== "text" && <span className="wiki-material-badge">资料</span>}
     {preview === "error" && <button className="wiki-preview-retry" disabled={disabled} onClick={() => { setAttempt((value) => value + 1); setPreview("loading"); }}>重试预览</button>}

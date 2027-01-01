@@ -6,6 +6,7 @@ import { agentError, agentText } from '../../../shared/domain/agentWorkbench/con
 import { maxWorkbenchAttachments } from '../../../shared/domain/agentWorkbench/attachments.js';
 import { defaultMixerChoices, mixerGuidance, normalizeMixerChoices, promptRuleLimit, starterPromptPool, storyGuidance, validMixerChoices, validPromptPhrases } from '../../../shared/domain/agentWorkbench/promptMixer.js';
 import { callRestrictedGrok, codexStructured } from '../executorsPort.js';
+import { reversePrompt } from './reversePrompt.js';
 
 const list = { type: 'array', items: { type: 'string' } };
 const poolSchema = { type: 'object', properties: { moments: list, cameras: list }, required: ['moments', 'cameras'], additionalProperties: false };
@@ -56,6 +57,8 @@ function promptReferences(references = []) {
 }
 
 const groupKey = ({ choices, rules }) => JSON.stringify([choices, rules]);
+const fingerprint = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const reverseEntry = (prompt, rules, referenceCount) => ({ choices: defaultMixerChoices, rules, prompt, referenceCount, source: 'reverse' });
 function uniquePhrases(values) {
   return [...new Set(values.map(value => value.trim().replace(/[。；，]+$/u, '')))].filter(Boolean);
 }
@@ -114,7 +117,32 @@ export function createPromptMixer({ dataDir, cwd, executionConfig, refinementCon
       return await run(prompt, schema, signal, workspace, images, selection);
     } finally { await rm(workspace, { recursive: true, force: true, maxRetries: 3 }); }
   }
+  function selectModel(value) {
+    return defaultPromptModel(executionConfig(), value === undefined ? getRefinementDefault() : promptModelSelection(value));
+  }
   return {
+    selectModel,
+    withSavedPrompts(turns, runs) {
+      if (!runs?.length) return turns;
+      const byKey = new Map(runs.map(run => [run.key, run]));
+      const hashes = new Map();
+      for (const turn of turns) {
+        const run = byKey.get(turn.input.iteration?.key);
+        if (run) hashes.set(turn.id, fingerprint(reverseEntry(turn.input.text, run.rules, run.artifactIds.length)));
+      }
+      if (!hashes.size) return turns;
+      const saved = library.savedFingerprints([...hashes.values()]);
+      return turns.map(turn => saved.has(hashes.get(turn.id)) ? { ...turn, promptSaved: true } : turn);
+    },
+    compare: (input, signal) => reversePrompt(runWithReferences, input, signal),
+    async reverse(input, signal) {
+      const { rules } = settings(input);
+      const referenceCount = input?.referenceCount ?? promptReferences(input?.references).length;
+      const [target] = promptReferences([input?.target]);
+      if (!Number.isInteger(referenceCount) || referenceCount < 0 || referenceCount > maxWorkbenchAttachments)
+        throw agentError('INVALID_REFERENCES', '角色参考图数量无效。');
+      return reversePrompt(runWithReferences, { referenceCount, target, rules, qwen: input.qwen === true, selection: selectModel(input.selection) }, signal);
+    },
     async read() {
       const legacyError = await loadLegacy();
       const latest = library.latestPool();
@@ -134,9 +162,9 @@ export function createPromptMixer({ dataDir, cwd, executionConfig, refinementCon
       const { prompt, referenceCount = 0 } = input;
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4800 || !Number.isInteger(referenceCount) || referenceCount < 0 || referenceCount > maxWorkbenchAttachments)
         throw agentError('INVALID_PROMPT', '拼接提示词或参考图数量无效。');
-      const data = { ...options, prompt: prompt.trim(), referenceCount };
-      const fingerprint = createHash('sha256').update(JSON.stringify(data)).digest('hex');
-      library.add('quick', data, groupKey(data), { fingerprint });
+      const data = input.source === 'reverse' ? reverseEntry(prompt.trim(), options.rules, referenceCount)
+        : { ...options, prompt: prompt.trim(), referenceCount };
+      library.add('quick', data, groupKey(data), { fingerprint: fingerprint(data) });
       return { saved: true };
     },
     async pool(input, signal) {
@@ -158,8 +186,7 @@ export function createPromptMixer({ dataDir, cwd, executionConfig, refinementCon
       if (typeof direction !== 'string' || direction.length > promptRuleLimit)
         throw agentError('INVALID_DIRECTION', `优化方向须为文字，最多 ${promptRuleLimit} 字。`);
       const references = promptReferences(input.references);
-      const requested = input.selection === undefined ? getRefinementDefault() : promptModelSelection(input.selection);
-      const selection = defaultPromptModel(executionConfig(), requested);
+      const selection = selectModel(input.selection);
       const result = await runWithReferences(refinementBrief(draft, references.length, direction.trim()), refineSchema, references, signal, selection);
       if (typeof result?.prompt !== 'string' || !result.prompt.trim() || result.prompt.length > 12000 ||
         typeof result.rationale !== 'string' || !result.rationale.trim() || result.rationale.length > 1200)

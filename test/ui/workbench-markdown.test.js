@@ -8,6 +8,7 @@ import { resolveBrowserPath } from '../resolveBrowserPath.js';
 import { stubWorkbenchModels } from '../helpers/workbenchModels.js';
 
 const executablePath = resolveBrowserPath();
+const longPrompt = '  第一行\n\n' + '保留空格和换行  \n'.repeat(32) + '末行' + '。'.repeat(100);
 const markdown = [
   '# 格式兼容示例',
   '## 表格与列表',
@@ -57,6 +58,10 @@ const markdown = [
   '<script>this is code, not HTML</script>',
   '```',
   '',
+  '```',
+  longPrompt,
+  '```',
+  '',
   '<script>window.markdownInjected = true</script>',
   '<img src="https://markdown.example/image.svg" onerror="window.markdownInjected=true" style="position:fixed">',
   '<a href="javascript:alert(1)">危险链接</a>',
@@ -78,7 +83,7 @@ test('workbench renders rich Markdown, isolates anchors, sanitizes HTML and cont
     return { sessionId: 'markdown', version: 'test', capabilities: {}, cancel() {}, async close() {}, async prompt(_text, delivery) {
       delivery('attempted');
       await callbacks.onEvent('reasoning.delta', { messageId: 'thought', text: markdown });
-      await callbacks.onEvent('message.delta', { messageId: 'answer', text: '| 来源 | 谁在用 |\n| --- | --- |\n| CLI | 工具 |\n\n```js\nconst partial = 1;' });
+      await callbacks.onEvent('message.delta', { messageId: 'answer', text: '前文\n\n'.repeat(30) + '| 来源 | 谁在用 |\n| --- | --- |\n| CLI | 工具 |\n\n```js\nconst partial = 1;' });
       await finish.promise;
       await callbacks.onEvent('message.delta', { messageId: 'answer', text: '\n```\n\n' + markdown });
       return { stopReason: 'end_turn' };
@@ -88,6 +93,9 @@ test('workbench renders rich Markdown, isolates anchors, sanitizes HTML and cont
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(8000);
   const errors = [];
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: {
+    writeText: async text => { if (window.failCopy) throw new Error('denied'); window.copiedText = text; },
+  } }));
   page.on('pageerror', error => errors.push(error.message));
   await page.route('https://markdown.example/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="100"><rect width="1200" height="100" fill="#ddd"/></svg>' }));
   await stubWorkbenchModels(page);
@@ -99,9 +107,22 @@ test('workbench renders rich Markdown, isolates anchors, sanitizes HTML and cont
   await answer.locator('pre code .hljs-keyword').waitFor();
   assert.match(await answer.locator('pre code').innerText(), /const partial = 1;/);
   assert.equal(await page.locator('.workbench-reasoning table').count(), 1);
+  await answer.getByRole('button', { name: '复制' }).click();
+  assert.equal(await page.evaluate(() => window.copiedText), 'const partial = 1;');
+  const scroll = page.locator('.workbench-scroll');
+  const jump = page.getByRole('button', { name: '回到底部' });
+  const atBottom = () => page.waitForFunction(() => {
+    const view = document.querySelector('.workbench-scroll');
+    return view.scrollTop > 0 && view.scrollHeight - view.clientHeight - view.scrollTop < 2;
+  });
+  await scroll.evaluate(view => { view.scrollTop = 0; });
+  await jump.click();
+  await atBottom();
+  await jump.waitFor({ state: 'hidden' });
   finish.resolve();
   await page.locator('.workbench-turn-state[data-state="completed"]').waitFor({ state: 'attached' });
   await answer.locator('h1').waitFor();
+  await atBottom();
   assert.equal(await answer.locator('table').count(), 2);
   assert.equal(await answer.locator('table').last().locator('tbody tr').count(), 2);
   assert.equal(await answer.locator('td br').count(), 1);
@@ -147,9 +168,25 @@ test('workbench renders rich Markdown, isolates anchors, sanitizes HTML and cont
   assert.equal(await answer.locator('.workbench-markdown-table').last().evaluate(el => el.scrollWidth > el.clientWidth), true);
   const codeBlock = answer.locator('pre').filter({ hasText: 'longLine' });
   assert.equal(await codeBlock.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).whiteSpace === 'pre'), true);
+  const block = answer.locator('.workbench-code-block').filter({ hasText: '末行' });
+  await block.scrollIntoViewIfNeeded();
+  assert.ok(await block.locator('pre').evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    el.scrollLeft = el.scrollWidth;
+    return el.scrollLeft > 0 && el.scrollTop > 0;
+  }));
+  await block.getByRole('button', { name: '复制' }).click();
+  await block.getByText('已复制').waitFor();
+  assert.equal(await page.evaluate(() => window.copiedText), longPrompt);
+  await page.evaluate(() => { window.failCopy = true; });
+  await block.getByRole('button').click();
+  await block.getByText('复制失败').waitFor();
   assert.equal(await answer.locator('img[alt="示例图片"]').evaluate(el => el.getBoundingClientRect().width <= el.parentElement.getBoundingClientRect().width), true);
   await answer.locator('table').last().scrollIntoViewIfNeeded();
   await page.screenshot({ path: '.local/workbench-ui/markdown-mobile.png' });
+  await jump.click();
+  await atBottom();
+  await jump.waitFor({ state: 'hidden' });
   await page.reload();
   await answer.locator('h1').waitFor();
   assert.equal(await answer.locator('table').count(), 2);

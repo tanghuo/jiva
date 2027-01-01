@@ -226,7 +226,7 @@ async function createMainWindow() {
       Menu.buildFromTemplate([{ label: "复制", role: "copy" }]).popup({ window });
     }
   });
-  await mainWindow.loadURL(smoke ? new URL("#wiki", pageUrl).href : pageUrl);
+  await mainWindow.loadURL(smoke ? new URL("#desk", pageUrl).href : pageUrl);
   if (smoke) {
     const result = await mainWindow.webContents.executeJavaScript(`(async () => {
       const instance = await fetch("/api/instance").then(r => { if (!r.ok) throw new Error("instance " + r.status); return r.json(); });
@@ -245,18 +245,33 @@ async function createMainWindow() {
       const relations = await json('/api/elements/' + image.id + '/relations');
       const original = await fetch(image.image.url);
       if (relations.relations[0]?.element.id !== text.id || !original.ok || (await original.arrayBuffer()).byteLength !== blob.size) throw new Error('Wiki persistence failed');
-      if (!document.querySelector('.wiki-shell')) throw new Error('Wiki renderer missing');
+      // loadURL resolves before the desk has loaded its per-space draft.
+      const waitFor = async (ready, message) => {
+        const deadline = Date.now() + 5000;
+        while (!ready()) {
+          const failure = document.querySelector('.page-error [role="alert"]');
+          if (failure) throw new Error(message + ': ' + failure.innerText);
+          if (Date.now() >= deadline) throw new Error(message);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      };
+      await waitFor(() => document.querySelector('.desk-shell #quick-note:enabled'), 'Desk renderer missing');
+      const archive = await fetch('/api/elements/note-export?spaceId=' + text.spaceId, {
+        method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({ids:[text.id]})
+      });
+      const zip = new Uint8Array(await archive.arrayBuffer());
+      if (!archive.ok || archive.headers.get('content-type') !== 'application/zip' || zip[0] !== 80 || zip[1] !== 75 ||
+          zip.length !== Number(archive.headers.get('content-length'))) throw new Error('Note export failed');
       const canvasEntry = Array.from(document.querySelectorAll('.wiki-sidebar button')).find(button => button.textContent.includes('关系画布'));
       if (!canvasEntry) throw new Error('Wiki canvas entry missing');
       canvasEntry.click();
-      const deadline = Date.now() + 5000;
-      while (document.querySelectorAll('.react-flow__node').length !== 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      await waitFor(() => document.querySelectorAll('.react-flow__node').length === 2, 'Wiki canvas did not load');
       const canvasNodeCount = document.querySelectorAll('.react-flow__node').length;
       if (canvasNodeCount !== 2 || document.querySelector('.wiki-canvas [role="alert"]')) throw new Error('Wiki canvas did not load');
       if (await Notification.requestPermission() !== 'denied') throw new Error('Unexpected permission grant');
       const preview = await fetch('/api/elements/' + image.id + '/thumbnail');
       if (!preview.ok || preview.headers.get('content-type') !== 'image/webp') throw new Error('Wiki canvas preview failed');
-      return { origin: location.origin, instanceId: instance.instanceId, wikiImageId: image.id, wikiRelationCount: relations.relations.length, canvasNodeCount };
+      return { origin: location.origin, instanceId: instance.instanceId, wikiImageId: image.id, wikiRelationCount: relations.relations.length, noteArchiveBytes: zip.length, canvasNodeCount };
     })()`);
     console.log(`electron renderer smoke ok: ${JSON.stringify(result)}`);
     await backend.close();
@@ -314,8 +329,23 @@ async function showMainWindow() {
   mainWindow.focus();
 }
 
+const backupMode = process.argv.includes("--library-backup");
+if (backupMode) app.setPath("userData", path.join(app.getPath("userData"), "backup-ui"));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
+} else if (backupMode) {
+  // No backend, migration, local pairing, or notification registration here.
+  app.whenReady().then(async () => {
+    const { openBackupWindow } = await import("./backup/window.js");
+    const window = await openBackupWindow({ show: !smoke });
+    if (smoke) {
+      const ready = await window.webContents.executeJavaScript(
+        "typeof window.jivaBackup?.choose === 'function' && document.querySelector('#run')?.disabled && !window.wikiDesktop");
+      if (!ready) throw new Error("备份助手初始化失败");
+      console.log("Jiva offline backup window smoke ok");
+      window.close();
+    }
+  }).catch(handleStartupError);
 } else {
   quitController = createQuitController({
       app, dialog, getWindow: () => mainWindow,

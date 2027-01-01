@@ -4,15 +4,32 @@ import { albumCreateInput, albumUpdate } from "../../shared/domain/albums.js";
 import { canvasQuery } from "../../shared/domain/canvas.js";
 import { httpError, json, readJson, readImage } from "./http.js";
 import { serveVideo } from "./videoResponse.js";
-import { resolveRequestSpaceId } from "./spaceRoutes.js";
+import { requiredRequestSpaceId, resolveRequestSpaceId } from "./spaceRoutes.js";
+
+async function libraryMatches(semantic, query, spaceId, res) {
+  const disconnected = new AbortController();
+  const abort = () => disconnected.abort();
+  res.once("close", abort);
+  try {
+    return await semantic.search({ query: query.q, libraryPage: query.page, spaceId,
+      signal: AbortSignal.any([disconnected.signal, AbortSignal.timeout(5000)]) });
+  } finally {
+    res.off("close", abort);
+  }
+}
 
 export async function handleElementRoute(wiki, req, res, url, semantic, { allowTrashPreview = false, allowUsageStats = false, allowMaterialWrite = false } = {}) {
   const method = req.method;
   const route = url.pathname;
+  if (route === "/api/elements/tags") {
+    if (method !== "POST") throw httpError(405, "Method not allowed");
+    json(res, 200, wiki.appendTags(await readJson(req), resolveRequestSpaceId(wiki, req, url)));
+    return true;
+  }
   if (route === "/api/elements/material") {
     if (!allowMaterialWrite) throw httpError(403, "素材标记仅限本机修改");
     if (method !== "PATCH") throw httpError(405, "Method not allowed");
-    json(res, 200, wiki.setMaterial(await readJson(req)));
+    json(res, 200, wiki.setMaterial(await readJson(req), resolveRequestSpaceId(wiki, req, url)));
     return true;
   }
   if (route === "/api/element-usage") {
@@ -88,7 +105,7 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
   }
   if (route === "/api/trash/purge") {
     if (method !== "POST") throw httpError(405, "Method not allowed");
-    json(res, 200, await wiki.purgeTrash(await readJson(req)));
+    json(res, 200, await wiki.purgeTrash(await readJson(req), resolveRequestSpaceId(wiki, req, url)));
     return true;
   }
   if (route === "/api/canvas") {
@@ -110,13 +127,14 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
     if (method === "GET") {
       const query = elementQuery(url.searchParams);
       if (query.sort && query.sort !== "updated" && !allowUsageStats) throw httpError(403, "使用统计仅限本机查看");
-      const includeDescription = Boolean(semantic && url.searchParams.get("semantic") === "1" && query.scope !== "trash");
+      const spaceId = resolveRequestSpaceId(wiki, req, url);
+      const mode = url.searchParams.get("semantic");
+      const includeDescription = Boolean(semantic && (mode === "1" || mode === "local") && query.scope !== "trash");
       // Calibrated on local qwen3-embedding:0.6b queries; see docs/search-relevance.md.
       // Agent candidate retrieval keeps its broad top-K behavior.
-      const retrieval = includeDescription && query.q.trim()
-        ? await semantic.search({ query: query.q, signal: AbortSignal.timeout(5000) }) : null;
+      const retrieval = includeDescription && mode === "1" && query.q.trim() ? await libraryMatches(semantic, query, spaceId, res) : null;
+      if (res.destroyed) return true;
       const matches = retrieval?.matches || [];
-      const spaceId = resolveRequestSpaceId(wiki, req, url);
       const result = wiki.list({ ...query, spaceId, includeDescription, semanticIds: matches.filter((hit) => hit.score >= 0.48).map((hit) => hit.elementId) });
       if (allowTrashPreview && query.scope === "trash") {
         for (const element of result.elements) if (element.image) element.image.thumbnailUrl = `/api/elements/${element.id}/thumbnail?scope=trash`;
@@ -124,7 +142,7 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
       const possible = result.pagination.total === 0 && matches.length
         ? wiki.list({ ...query, spaceId, includeDescription, page: 1, pageSize: 100, semanticIds: matches.map((hit) => hit.elementId) }).elements : [];
       json(res, 200, { ...result, possible,
-        ...(retrieval?.reason ? { searchNotice: `当前仅匹配文字、文件名和已有图片描述：${retrieval.reason}` } : {}) });
+        ...(retrieval?.reason ? { searchNotice: `按文字、标签、文件名和已有图片描述匹配 · ${retrieval.reason}` } : {}) });
     }
     else if (method === "POST") {
       const payload = await readJson(req);
@@ -219,6 +237,11 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
   if (route === "/api/relations") {
     if (method !== "POST") throw httpError(405, "Method not allowed");
     const payload = await readJson(req);
+    if (payload?.note !== undefined) {
+      const spaceId = requiredRequestSpaceId(wiki, req, url);
+      json(res, 201, wiki.createLinkedNote(payload, spaceId));
+      return true;
+    }
     json(res, 200, wiki.relate(elementId(payload.sourceId ?? payload.leftId), elementId(payload.targetId ?? payload.rightId), payload.type, payload.name, { direction: payload.direction, reverseName: payload.reverseName }));
     return true;
   }
@@ -230,7 +253,7 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
     else throw httpError(405, "Method not allowed");
     return true;
   }
-  const match = route.match(/^\/api\/elements\/([^/]+)(?:\/(relations|tag-relations|restore|image|video|thumbnail|download|lifecycle|usage))?$/);
+  const match = route.match(/^\/api\/elements\/([^/]+)(?:\/(relations|tag-relations|restore|image|video|thumbnail|download|lifecycle|usage|excerpt))?$/);
   if (!match) return false;
   const id = elementId(match[1]);
   const action = match[2];
@@ -265,16 +288,22 @@ export async function handleElementRoute(wiki, req, res, url, semantic, { allowT
     // Trash previews must disappear on restore/purge, so they are never stored.
     res.writeHead(unchanged ? 304 : 200, { "content-type": result.contentType, "cache-control": trash ? "no-store" : "private, no-cache", etag, "x-content-type-options": "nosniff" });
     res.end(unchanged ? undefined : result.bytes);
-  } else if (action === "relations" && method === "GET") json(res, 200, wiki.relations(id, elementQuery(url.searchParams)));
+  } else if (action === "excerpt" && method === "GET") json(res, 200, wiki.excerptSource(id, requiredRequestSpaceId(wiki, req, url)));
+  else if (action === "relations" && method === "GET") json(res, 200, wiki.relations(id, elementQuery(url.searchParams)));
   else if (action === "tag-relations" && method === "GET") json(res, 200, wiki.tagRelations(id));
-  else if (action === "restore" && method === "POST") json(res, 200, wiki.restore(id));
+  else if (action === "restore" && method === "POST") json(res, 200, wiki.restore(id, resolveRequestSpaceId(wiki, req, url)));
   else if (action === "image" && method === "GET") {
     const result = await wiki.image(id);
     res.writeHead(200, { "content-type": result.contentType, "cache-control": "no-store", "x-content-type-options": "nosniff" });
     res.end(result.bytes);
   } else if (!action && method === "GET") json(res, 200, wiki.get(id));
-  else if (!action && method === "PATCH") json(res, 200, wiki.update(id, await readJson(req)));
-  else if (!action && method === "DELETE") json(res, 200, wiki.trash(id));
+  else if (!action && method === "PATCH") {
+    // A conditional edit can include two fully escaped 12,000-character bodies.
+    const payload = await readJson(req, { maxBytes: 192 * 1024 });
+    const spaceId = payload.base === undefined ? resolveRequestSpaceId(wiki, req, url) : requiredRequestSpaceId(wiki, req, url);
+    json(res, 200, wiki.update(id, payload, spaceId));
+  }
+  else if (!action && method === "DELETE") json(res, 200, wiki.trash(id, resolveRequestSpaceId(wiki, req, url)));
   else throw httpError(405, "Method not allowed");
   return true;
 }

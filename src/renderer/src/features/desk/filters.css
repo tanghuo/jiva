@@ -1,0 +1,37 @@
+.wiki-toolbar .wiki-saved-filters {
+  border-color: var(--line); min-height: var(--h-md); gap: var(--sp-2);
+  padding-inline: var(--sp-3); font-size: var(--fs-small); box-shadow: var(--e-1);
+}
+.wiki-saved-filters[data-active=true] { background: var(--accent-soft); color: var(--accent); }
+.wiki-saved-filters > span { max-width: 112px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.desk-filter-chooser .ui-dialog-body > p { margin: var(--sp-1) 0 var(--sp-3); overflow-wrap: anywhere; }
+.desk-filter-chooser small, .desk-filter-list small { color: var(--muted); font-size: var(--fs-caption); }
+.desk-filter-list { display: grid; list-style: none; min-width: 0; margin: 0; padding: 0; }
+.desk-filter-list > li {
+  display: flex; align-items: center; min-width: 0; gap: var(--sp-1); border-top: 1px solid var(--line);
+}
+.desk-filter-list > li > button:first-child {
+  flex: 1; justify-content: start; text-align: left; min-width: 0; color: var(--ink); gap: var(--sp-3); padding: var(--sp-3) var(--sp-2);
+}
+.desk-filter-list > li > button[aria-current] { background: var(--accent-soft); }
+.desk-filter-list > li > button > svg { flex: none; color: var(--accent); }
+.desk-filter-list > li > button > span { min-width: 0; display: grid; gap: var(--sp-1); }
+.desk-filter-list :is(strong,small) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.desk-filter-list small { font-weight: 400; }
+.desk-filter-list > li > .icon-only { color: var(--muted); }
+.desk-filter-editor .ui-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
+.desk-filter-editor :is(.ui-dialog-body, .desk-filter-pair) > label { display: grid; gap: var(--sp-2); font-weight: 500; min-width: 0; }
+.desk-filter-editor label > :is(input:not([type=checkbox]),select) { width: 100%; min-width: 0; font-weight: 400; }
+.desk-filter-editor .ui-dialog-footer .danger-quiet { margin-inline-end: auto; }
+.desk-filter-checks, .desk-filter-checks label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.desk-filter-checks { gap: var(--sp-4); }
+.desk-filter-checks label { min-height: var(--h-md); cursor: pointer; }
+.desk-filter-pair { display: grid; grid-template-columns: 36% minmax(0,1fr); gap: var(--sp-3); }
+@media (max-width: 1070px) {
+  .wiki-toolbar .wiki-saved-filters { padding-inline: var(--sp-2); }
+  .wiki-saved-filters > span { display: none; }
+}
+@media (max-width: 410px) {
+  .desk-filter-editor .ui-dialog-footer { gap: var(--sp-1); }
+  .desk-filter-editor .ui-dialog-footer button { padding-inline: var(--sp-2); }
+}

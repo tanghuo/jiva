@@ -92,6 +92,16 @@ html[data-atmosphere="soft"] {
   color: var(--on-media);
   backdrop-filter: blur(4px);
 }
+.wiki-card:is(.is-image, .is-video) > .wiki-card-select {
+  left: auto; right: var(--sp-3); z-index: 2; box-shadow: var(--e-1);
+}
+.wiki-card:is(.is-image, .is-video):has(.wiki-card-more, .wiki-card-select) .wiki-card-tags {
+  max-width: calc(100% - 64px);
+}
+.wiki-media-stack .wiki-card:is(.is-image, .is-video):has(.wiki-card-more) .wiki-card-tags {
+  max-width: calc(100% - 132px);
+}
+.wiki-card:is(.is-image, .is-video) .wiki-card-open.has-tags ~ .wiki-material-badge { left: 10px; top: 44px; }
 .wiki-card.is-image .wiki-card-tags .wiki-tag + .wiki-tag,
 .wiki-card.is-video .wiki-card-tags .wiki-tag + .wiki-tag {
   border-left-color: var(--c-white-35);

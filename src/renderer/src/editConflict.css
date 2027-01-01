@@ -1,0 +1,24 @@
+.edit-conflict .ui-dialog-body,
+.edit-conflict .ui-dialog-body > section { display: grid; gap: var(--sp-3); min-width: 0; }
+.edit-conflict .ui-dialog-body > section { grid-template-columns: minmax(0, 1fr); }
+.edit-versions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--sp-3); }
+.edit-version {
+  min-width: 0; border: 1px solid var(--line); padding: var(--sp-3);
+  border-radius: var(--r-lg); background: var(--bg);
+}
+.edit-version[data-selected] { border-color: var(--accent); background: var(--accent-soft); }
+.edit-conflict button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.edit-conflict section > button { justify-self: start; }
+.edit-conflict summary { cursor: pointer; font-size: var(--fs-small); color: var(--muted); }
+.edit-conflict pre {
+  margin: var(--sp-3) 0 0; position: relative; max-height: min(30dvh, 320px); overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); font: inherit; line-height: 1.75;
+}
+.edit-conflict mark { background: var(--rail-accent); color: var(--rail-bg); border-radius: var(--r-sm); }
+.edit-version p { margin: var(--sp-2) 0 0; display: flex; gap: var(--sp-1); flex-wrap: wrap; }
+.edit-version .wiki-tag { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+@media (max-width: 620px) {
+  .edit-versions { grid-template-columns: minmax(0, 1fr); }
+  .edit-conflict .ui-dialog-status { flex-basis: 100%; text-align: end; font-size: var(--fs-caption); }
+  .edit-conflict pre { max-height: 16dvh; }
+}

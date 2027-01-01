@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { apiUrl } from '../../api.js';
 
 export function resultLabel(result) {
-  if (result.state === 'failed') return result.imageConversation ? '生图失败' : '任务失败';
   if (result.state === 'unknown') return '结果待核查';
+  if (result.iterationKey) return result.state === 'failed' ? '参考图反推中断' : '参考图反推完成';
+  if (result.state === 'failed') return result.imageConversation ? '生图失败' : '任务失败';
   return result.imageConversation ? '生图完成' : '任务完成';
 }
 

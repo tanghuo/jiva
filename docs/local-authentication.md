@@ -25,7 +25,7 @@ node src/cli/main.js status --data-dir "D:\wiki-data"
 node src/cli/main.js status --url http://127.0.0.1:8765 --token-file "D:\wiki-data\.runtime\credentials-实际实例ID.json"
 ```
 
-凭据文件留在应用数据目录，不要复制到项目或提交到 Git。`/api/instance` 需要认证；无需权限的存活检查使用 `/api/health`，它仅返回应用名及存活状态。
+凭据文件留在应用数据目录，不要复制到项目或提交到 Git。`/api/instance` 需要认证。已配对的局域网用户可以读取应用名、协议版本和实例编号，完整数据目录与本机地址只返回给本机。无需权限的存活检查使用 `/api/health`，它仅返回应用名及存活状态。
 
 ## 工具与子进程
 

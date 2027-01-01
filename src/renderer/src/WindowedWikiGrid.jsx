@@ -2,7 +2,7 @@ import { Children, useLayoutEffect, useRef, useState } from "react";
 import WikiGrid from "./WikiGrid.jsx";
 
 // Keep small layout blocks, not every decoded image/video, alive during long browsing.
-function GridWindow({ children, masonry, cardWidth, index, blockSizes }) {
+function GridWindow({ children, masonry, cardWidth, index, blockSizes, scrollMargin = "0px" }) {
   const root = useRef(null);
   const [visible, setVisible] = useState(index === 0);
   const contentKey = children.map((child) => {
@@ -46,10 +46,10 @@ function GridWindow({ children, masonry, cardWidth, index, blockSizes }) {
     const observer = new IntersectionObserver(([entry]) => {
       // Preserve the focused block, including keyboard navigation and open card menus.
       if (node.getClientRects().length) setVisible(entry.isIntersecting || node.contains(document.activeElement));
-    }, { rootMargin: "4000px" });
+    }, { rootMargin: "4000px", scrollMargin });
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [scrollMargin]);
   return <div ref={root} className="wiki-grid-window" style={visible ? undefined : { height: "var(--wiki-block-height, 1px)" }}>
     {visible && <WikiGrid masonry={masonry} cardWidth={cardWidth}>{children}</WikiGrid>}
   </div>;

@@ -82,11 +82,15 @@ test("LAN sharing persists configuration, requires pairing, keeps local-only fea
   const preview = await get(`/api/elements/${image.id}/thumbnail?width=800`);
   assert.equal(preview.status, 200);
   assert.equal((await sharp(Buffer.from(await preview.arrayBuffer())).metadata()).format, "webp");
-  for (const route of ["/api/organization/status", "/api/organization/semantic/status", "/api/token-usage?days=0", "/api/instance"]) {
+  for (const route of ["/api/organization/status", "/api/organization/semantic/status", "/api/token-usage?days=0"]) {
     const remote = await get(route), local = await request(route);
     assert.equal(remote.status, 200, route);
     assert.equal(await remote.text(), await local.text(), route);
   }
+  const localInstance = await (await request("/api/instance")).json();
+  assert.equal(localInstance.dataDir, path.resolve(dataDir));
+  const publicIdentity = { application: "jiva", protocolVersion: 1, instanceId: localInstance.instanceId };
+  assert.deepEqual(await (await get("/api/instance")).json(), publicIdentity);
   const remoteStatus = await (await get("/api/lan-sharing")).json();
   assert.equal(remoteStatus.token, undefined);
   assert.equal(remoteStatus.pairingCode, undefined);
@@ -101,6 +105,8 @@ test("LAN sharing persists configuration, requires pairing, keeps local-only fea
   const added = await created.json();
   assert.equal((await remote(`/api/elements/${added.id}`, "PATCH", { body: "局域网编辑" })).status, 200);
   assert.equal((await (await request(`/api/elements/${added.id}`)).json()).body, "局域网编辑");
+  assert.equal((await remote(`/api/elements/${added.id}?spaceId=1`, "PATCH", { base: { body: "局域网新增" }, body: "过期内容" })).status, 409);
+  assert.equal((await remote(`/api/elements/${added.id}?spaceId=1`, "PATCH", { base: { tags: [] }, tags: ["旅行"] })).status, 200);
   assert.equal((await remote(`/api/elements/${added.id}`, "DELETE")).status, 200);
   assert.equal((await remote(`/api/elements/${added.id}/restore`, "POST", {})).status, 200);
   assert.equal((await remote("/api/trash/purge", "POST", { all: true })).status, 200);
@@ -117,6 +123,10 @@ test("LAN sharing persists configuration, requires pairing, keeps local-only fea
   assert.equal((await remote("/api/organization/semantic/search", "POST", { query: "第一行" })).status, 200);
   assert.equal((await fetch(`${lan}/api/images`, { method: "POST", headers: { ...paired, "x-file-name": "lan.png" }, body: bytes })).status, 200);
   for (const suffix of ["", "/relations", "/download", "/image"]) assert.equal((await get(`/api/elements/${hidden.id}${suffix}`)).status, 404);
+  assert.equal((await get("/api/elements/note-export?spaceId=1")).status, 403);
+  assert.equal((await remote("/api/elements/note-export?spaceId=1", "POST", { ids: [note.id] })).status, 403);
+  for (const suffix of ["", "/draft", "/shortcuts"]) assert.equal((await get(`/api/desk${suffix}?spaceId=1`)).status, 403);
+  assert.equal((await remote("/api/desk/draft?spaceId=1", "PUT", { revision: 0, body: "局域网草稿" })).status, 403);
   assert.equal((await remote("/api/relations/1", "PATCH", { name: "局域网修改" })).status, 200);
   assert.equal((await get("/api/elements", { origin: "https://evil.test" })).status, 403);
   assert.equal((await fetch(`${lan}/api/elements`, { method: "POST", headers: { ...paired, origin: "https://evil.test", "content-type": "application/json" }, body: JSON.stringify({ body: "禁止跨站写入" }) })).status, 403);
@@ -129,8 +139,13 @@ test("LAN sharing persists configuration, requires pairing, keeps local-only fea
   // Read-only is the default and blocks every LAN write.
   assert.equal((await request("/api/lan-sharing", "PUT", { autoStart: true, port, allowWrite: false })).status, 200);
   assert.match(await (await get("/")).text(), /name="wiki-access" content="read-only"/);
+  assert.deepEqual(await (await get("/api/instance")).json(), publicIdentity);
+  assert.equal((await get("/api/desk?spaceId=1")).status, 403);
+  assert.equal((await get("/api/elements/note-export?spaceId=1")).status, 403);
   assert.equal((await remote("/api/elements", "POST", { body: "只读模式写入", tags: [] })).status, 403);
   assert.equal((await remote(`/api/elements/${note.id}`, "PATCH", { body: "只读模式编辑" })).status, 403);
+  assert.equal((await remote(`/api/elements/${note.id}?spaceId=1`, "PATCH", { body: "改动", base: { body: note.body } })).status, 403);
+  assert.equal((await remote("/api/relations?spaceId=1", "POST", { sourceId: note.id, note: { body: "摘录" } })).status, 403);
   assert.equal((await get(`/api/elements/${note.id}`)).status, 200);
   assert.equal((await remote("/api/organization/semantic/search", "POST", { query: "第一行" })).status, 200);
   // A new pairing code invalidates the old one.

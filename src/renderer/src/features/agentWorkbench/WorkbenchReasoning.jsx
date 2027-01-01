@@ -1,4 +1,4 @@
-import WorkbenchMarkdown from './WorkbenchMarkdown.jsx';
+import WorkbenchMarkdown from '../../Markdown.jsx';
 
 export default function WorkbenchReasoning({ item, live }) {
   const label = item.data.kind === 'summary' ? '思考摘要' : '思考过程';

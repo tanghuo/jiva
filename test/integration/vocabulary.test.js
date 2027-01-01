@@ -218,3 +218,34 @@ test("restricted tag suggestions and members apply visibility after resolving al
   assert.equal(shared.list({ tags: ["public-alias"] }).pagination.total, 1);
   assert.equal(repo.list({ tags: ["private-name"] }).pagination.total, 1);
 });
+
+test("library search walks only matching alias families, preserving tag conjunctions and literal characters", t => {
+  const { wiki, tagAlias, note } = setup(t);
+  const a = note("第一篇", ["久远", "海岸"]);
+  const b = note("第二篇", ["回顾", "久远"]);
+  const c = note("第三篇", ["总结", "海岸"]);
+  const d = note("第四篇", ["特别\\%_"]);
+  const e = note("第五篇", ["特别ab"]);
+  tagAlias("久远", "从前");
+  const bridge = tagAlias("从前", "总结");
+  tagAlias("回顾", "总结");
+  const other = wiki.createSpace({ name: "另一组" });
+  const f = wiki.create({ spaceId: other.id, body: "第六篇", tags: ["久远"] });
+  const ids = (options) => wiki.list(options).elements.map(row => row.id).sort((a, b) => a - b);
+  for (const name of ["久远", "回顾", "总结", "从前"]) {
+    assert.deepEqual(ids({ q: name }), [a.id, b.id, c.id]);
+    assert.deepEqual(ids({ tags: [name], supportedKinds: ["text"] }), [a.id, b.id, c.id]);
+    assert.deepEqual(ids({ tags: [name, "总结", "海岸"], tagMatch: "all" }), [a.id, c.id]);
+  }
+  assert.deepEqual(ids({ tags: ["久远", "回顾", "从前"], tagMatch: "all" }), [a.id, b.id, c.id]);
+  assert.deepEqual(ids({ tags: ["回顾", "从未出现"], tagMatch: "all" }), []);
+  assert.deepEqual(ids({ spaceId: other.id, q: "总结" }), []);
+  assert.deepEqual(ids({ spaceId: other.id, tags: ["久远"] }), [f.id]);
+  assert.deepEqual(ids({ q: "回顾", semanticIds: [f.id, e.id, c.id], pageSize: 2, throughPage: 2 }), [a.id, b.id, c.id, e.id]);
+  assert.deepEqual(ids({ kind: "text", sort: "usage", q: "从前", tags: ["海岸"] }), [a.id, c.id]);
+  for (const q of ["\\", "%", "_", "特别\\%_"]) assert.deepEqual(ids({ q }), [d.id]);
+  wiki.removeAlias("tag", bridge.id);
+  assert.deepEqual(ids({ q: "回顾" }), [b.id, c.id]);
+  assert.deepEqual(ids({ tags: ["久远", "回顾"], tagMatch: "all" }), [b.id]);
+  assert.deepEqual(ids({ q: "从前" }), [a.id, b.id]);
+});

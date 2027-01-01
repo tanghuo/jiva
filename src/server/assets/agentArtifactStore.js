@@ -87,8 +87,8 @@ export function createAgentArtifactStore(dataDir) {
       if (bytes.length > limit) throw agentError('IMAGE_LIMIT', '参考图仍过大，请缩小后再添加');
       return { type: 'image', mimeType: 'image/webp', data: bytes.toString('base64') };
     },
-    async previewImage(input) {
-      const bytes = await sharp(input, { limitInputPixels: 40000000 }).rotate().resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+    async previewImage(input, size = 1536) {
+      const bytes = await sharp(input, { limitInputPixels: 40000000 }).rotate().resize({ width: size, height: size, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
       if (bytes.length > 2 * 1024 * 1024) throw agentError('IMAGE_LIMIT', '缩略图仍过大，请另选参考图');
       return { type: 'image', mimeType: 'image/jpeg', data: bytes.toString('base64') };
     },

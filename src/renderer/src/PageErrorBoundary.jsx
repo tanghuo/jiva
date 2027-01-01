@@ -16,8 +16,9 @@ export default class PageErrorBoundary extends Component {
 
   render() {
     if (!this.state.failed) return this.props.children;
+    if (this.props.fallback) return this.props.fallback;
     const label = this.props.label || '页面';
-    return <main className="wiki-main page-error" id="main-content">
+    const page = <main className="wiki-main page-error" id="main-content">
       <section role="alert" className="page-error-content">
         <PageHeader title={`${label}暂时无法显示`} />
         <p>页面加载或显示时出现错误，请刷新页面重试。</p>
@@ -30,5 +31,6 @@ export default class PageErrorBoundary extends Component {
         </details>
       </section>
     </main>;
+    return this.props.sidebar ? <div className="wiki-shell">{this.props.sidebar}{page}</div> : page;
   }
 }

@@ -1,7 +1,11 @@
+import useLinkedNote from "./useLinkedNote.js";
+import { submitOnSaveShortcut } from "./shortcuts.js";
 import RelationFields from "./RelationFields.jsx";
 import { useEffect, useRef, useState } from "react";
 import { Search, X, Link2, FileText, Video, Check, Tag, ZoomIn } from "lucide-react";
-import { DialogFrame } from "./ui/ConfirmDialog.jsx";
+import ConfirmDialog, { DialogFrame } from "./ui/ConfirmDialog.jsx";
+import useUnsavedChanges from "./useUnsavedChanges.js";
+import { checkNotePaste } from "./checkNotePaste.js";
 import { apiUrl, request } from "./api.js";
 import useWikiResource from "./useWikiResource.js";
 import WikiPaging from "./WikiPaging.jsx";
@@ -21,12 +25,22 @@ export default function RelationPicker({ sourceId, targetId, onClose, onChanged 
   const { name } = semantics;
   const [body, setBody] = useState("");
   const [tags, setTags] = useState({ tags: [], draft: "" });
-  const [saved, setSaved] = useState(null);
+  const saveLinkedNote = useLinkedNote();
+  const [retrying, setRetrying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState([]);
   const [showSelected, setShowSelected] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+  const dirty = Boolean(body.trim() || tags.draft.trim() || tags.tags.length);
+  useUnsavedChanges(dirty || busy);
+  function protectDraft(action) {
+    if (busy) return;
+    if (dirty) setPendingAction(action);
+    else if (action === "close") onClose();
+    else void connectSelected();
+  }
   const [preview, setPreview] = useState(null);
   const [selectedTags, setSelectedTags] = useState([]);
   const [tagSearch, setTagSearch] = useState("");
@@ -74,23 +88,22 @@ export default function RelationPicker({ sourceId, targetId, onClose, onChanged 
     finally { setBusy(false); }
   }
 
-  async function connect(id) {
+  async function connect() {
     if (busy) return;
     setBusy(true); setError("");
     try {
-      let target = id || targetId;
-      if (!target) {
-        const element = saved || await request("/api/elements", { method: "POST", body: JSON.stringify({ body, tags: readTagInput(tags) }) });
-        target = element.id; setSaved(element); onChanged();
+      if (targetId) {
+        await request("/api/relations", { method: "POST", body: JSON.stringify({ sourceId, targetId, ...semantics }) });
+      } else {
+        await saveLinkedNote({ sourceId, ...semantics, note: { body, tags: readTagInput(tags) } });
       }
-      await request("/api/relations", { method: "POST", body: JSON.stringify({ sourceId, targetId: target, ...semantics }) });
       onChanged(); onClose();
-    } catch (failure) { setError(failure.message); }
+    } catch (failure) { setRetrying(!targetId); setError(failure.message); }
     finally { setBusy(false); }
   }
-  return <><DialogFrame bare label="添加关联" className={`wiki-dialog wiki-relation-dialog ${choosing ? "is-choosing" : ""}`} onClose={() => !busy && onClose()} title="添加关联" description={choosing ? "勾选需要关联的内容，选好后一次保存。" : undefined} closeLabel="关闭关联选择" busy={busy} footer={<><span className="wiki-muted" role="status">{choosing ? `已选 ${selected.length} ${allImages ? "张图片" : "项内容"}` : mode === "tags" ? `已选 ${selectedTags.length} 个标签` : "文字独立保存，关系连接双方"}</span>{targetId ? <Button variant="primary" type="submit" disabled={busy} onClick={() => connect(targetId)}>{busy ? "正在关联…" : "保存关联"}</Button> : mode === "tags" || choosing ? <Button variant="primary" type="submit" disabled={busy || !(mode === "tags" ? selectedTags.length : selected.length)} onClick={connectSelected}>{busy ? "正在关联…" : mode === "tags" ? "保存关联" : `关联这 ${selected.length} ${allImages ? "张图片" : "项内容"}`}</Button> : mode === "new" && <Button variant="primary" type="submit" form="wiki-new-related" disabled={busy || (!saved && !body.trim())}><Link2 size={16} />{busy ? "正在关联…" : saved ? "重试关联" : "保存并关联"}</Button>}</>}>
+  return <><DialogFrame bare label="添加关联" className={`wiki-dialog wiki-relation-dialog ${choosing ? "is-choosing" : ""}`} onClose={() => protectDraft("close")} title="添加关联" description={choosing ? "勾选需要关联的内容，选好后一次保存。" : undefined} closeLabel="关闭关联选择" busy={busy} footer={<><span className="wiki-muted" role="status">{choosing ? `已选 ${selected.length} ${allImages ? "张图片" : "项内容"}` : mode === "tags" ? `已选 ${selectedTags.length} 个标签` : targetId ? "关联已有内容" : "同时保存文字与关联"}</span>{targetId ? <Button variant="primary" type="submit" disabled={busy} onClick={connect}>{busy ? "正在关联…" : "保存关联"}</Button> : mode === "tags" || choosing ? <Button variant="primary" type="submit" disabled={busy || !(mode === "tags" ? selectedTags.length : selected.length)} onClick={() => protectDraft("associate")}>{busy ? "正在关联…" : mode === "tags" ? "保存关联" : `关联这 ${selected.length} ${allImages ? "张图片" : "项内容"}`}</Button> : mode === "new" && <Button variant="primary" type="submit" form="wiki-new-related" disabled={busy || !body.trim()}><Link2 size={16} />{busy ? "正在关联…" : retrying ? "重试关联" : "保存并关联"}</Button>}</>}>
     <div className="wiki-relation-controls">
-      {!targetId && <div className="wiki-segment ui-segmented" role="group" aria-label="关联方式"><button aria-pressed={mode === "existing"} disabled={busy} onClick={() => setMode("existing")}>选择已有内容</button><button aria-pressed={mode === "tags"} disabled={busy} onClick={() => setMode("tags")}>按标签关联</button><button aria-pressed={mode === "new"} disabled={busy} onClick={() => setMode("new")}>新建文字</button></div>}
+      {!targetId && <div className="wiki-segment ui-segmented" role="group" aria-label="关联方式"><button aria-pressed={mode === "existing"} disabled={busy} onClick={() => setMode("existing")}>选择已有内容</button><button aria-pressed={mode === "tags"} disabled={busy} onClick={() => setMode("tags")}>按标签关联</button><button aria-pressed={mode === "new"} disabled={busy} onClick={() => setMode("new")} aria-label="新建文字">新建文字{dirty && mode !== "new" ? " · 未保存" : ""}</button></div>}
       <RelationFields value={semantics} onChange={setSemantics} disabled={busy} targetLabel={mode === "tags" ? "所选标签下的内容" : "所选内容"} />
       {choosing && <>
         <div className="wiki-relation-filters">
@@ -128,11 +141,13 @@ export default function RelationPicker({ sourceId, targetId, onClose, onChanged 
         {tagResults.loading && <p role="status" className="wiki-muted">正在读取标签…</p>}
         {tagResults.error && <p role="alert" className="wiki-error">{tagResults.error}<button onClick={() => setRetry((n) => n + 1)}>重试</button></p>}
         <div className="wiki-pick-list">{matchingTags.map((tag) => <button key={tag} aria-label={`选择标签：${tag}`} aria-pressed={selectedTags.includes(tag)} disabled={busy || (selectedTags.length >= 30 && !selectedTags.includes(tag))} onClick={() => toggleTag(tag)}><Tag size={18} /><span>{tag}</span>{selectedTags.includes(tag) && <Check size={16} />}</button>)}</div>
-        {tagResults.data && !matchingTags.length && <p className="wiki-muted">没有匹配的 tag，请先给内容添加标签。</p>}
-      </> : <form id="wiki-new-related" onSubmit={(e) => { e.preventDefault(); connect(); }}>
-        <label>文字<textarea rows={6} value={body} maxLength={maxElementBody} disabled={busy || Boolean(saved)} onChange={(e) => setBody(e.target.value)} placeholder="保存提示词，或者记录一点想法" /></label>
-        <TagInput value={tags} onChange={setTags} disabled={busy || Boolean(saved)} />
-        {saved && <p className="wiki-muted">文字已保存。若关联失败，可直接重试，不会重复创建。</p>}
+        {tagResults.data && !matchingTags.length && <p className="wiki-muted">没有匹配的标签，请先给内容添加标签。</p>}
+      </> : <form id="wiki-new-related" onKeyDown={submitOnSaveShortcut} onSubmit={(e) => { e.preventDefault(); connect(); }}>
+        <label>文字<textarea aria-label="文字" rows={6} value={body} maxLength={maxElementBody} disabled={busy}
+          onPaste={event => checkNotePaste(event, setError)}
+          onChange={(e) => { setBody(e.target.value); setError(""); }} placeholder="保存提示词，或者记录一点想法" /></label>
+        <TagInput value={tags} onChange={setTags} disabled={busy} />
+        {retrying && <p className="wiki-muted">原样重试不会重复创建。修改后会作为新内容保存。</p>}
       </form>}
     </div>
     {choosing && selected.length > 0 && <section className="wiki-relation-selection" aria-label="已选关联内容">
@@ -142,7 +157,18 @@ export default function RelationPicker({ sourceId, targetId, onClose, onChanged 
       </button>)}</div>
     </section>}
     {error && <p className="wiki-error wiki-relation-error" role="alert">{error}</p>}
-  </DialogFrame>{preview && <RelationMediaPreview key={preview.id} element={preview} selected={selectedIds.includes(preview.id)} disabled={busy || (selected.length >= 100 && !selectedIds.includes(preview.id))} onToggle={() => toggleElement(preview)} onClose={() => setPreview(null)} />}</>;
+  </DialogFrame>
+  {pendingAction && <ConfirmDialog title="放弃未保存的关联文字？" cancelLabel="继续编辑"
+    confirmLabel={pendingAction === "close" ? "放弃文字" : "仅保存所选关联"}
+    onCancel={() => { setPendingAction(null); setMode("new"); }}
+    onConfirm={() => {
+      setPendingAction(null);
+      if (pendingAction === "close") onClose();
+      else void connectSelected();
+    }}>
+    {pendingAction === "close" ? "新写的文字和标签将会丢失。" : "所选关联保存成功后，新写的文字和标签将会丢失。"}
+  </ConfirmDialog>}
+  {preview && <RelationMediaPreview key={preview.id} element={preview} selected={selectedIds.includes(preview.id)} disabled={busy || (selected.length >= 100 && !selectedIds.includes(preview.id))} onToggle={() => toggleElement(preview)} onClose={() => setPreview(null)} />}</>;
 }
 
 function RelationMediaPreview({ element, selected, disabled, onToggle, onClose }) {

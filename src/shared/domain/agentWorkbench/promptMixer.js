@@ -1,6 +1,7 @@
 import { extraMoments, visualChoices } from './illustrationPresets.js';
 
 export const promptRuleLimit = 1600;
+export const maxImageIterations = 10;
 export const mixerChoices = {
   genre: { label: '题材边界', items: { life: '现实日常', absurd: '荒诞幽默', drama: '写实电影', open: '奇幻与科幻', mystery: '悬疑推理', travel: '旅行见闻', stage: '舞台幕后', sport: '运动竞技' } },
   outfit: { label: '服装策略', items: { original: '保留原服装', role: '随场景换装', creative: '创意换装' } },

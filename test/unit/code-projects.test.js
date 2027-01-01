@@ -50,3 +50,45 @@ test('real CodeBoarding data has navigable source-backed calls and a verified te
   assert.match(result.metadata.engine,/CodeBoarding/);
   assert.equal(result.metadata.runtime_observed,false);
 });
+
+test('line-ending conversion preserves source evidence but editing the source invalidates it', async () => {
+  const file = 'src/server/server.js';
+  const source = 'export function run() {\n  return true;\n}\n';
+  const analysis = {
+    files: { [file]: createHash('sha256').update(source).digest('hex') },
+    methods_index: { fn: { file_path: file, qualified_name: 'run', callable: true, start_line: 1, end_line: 3 } },
+    metadata: { engine: 'test' }, edges: [],
+  };
+  const load = text => loadJivaArchitecture(new Map([[file, text]]), { analysis });
+  const same = await load(source.replaceAll('\n', '\r\n'));
+  assert.deepEqual(same.staleFiles, []);
+  assert.ok(same.nodes.some(node => node.name === 'run'));
+  const changed = await load(source.replace('true', 'false'));
+  assert.deepEqual(changed.staleFiles, [file]);
+  assert.ok(!changed.nodes.some(node => node.name === 'run'));
+});
+
+test('static calls recover shorthand properties only from unique, current same-file line evidence', async () => {
+  const file = 'src/server/data/example.js';
+  const source = 'function save() {\n  insert();\n}\nfunction insert() {}\nexport const methods = {save};';
+  const symbol = (qualified_name, start_line, end_line, type = 'FUNCTION') => ({
+    file_path: file, qualified_name, start_line, end_line, type, callable: type === 'FUNCTION',
+  });
+  const sites = [{ file, line: 2, column: 3 }];
+  const edge = { source: 'property', target: 'insert', kind: 'call', call_sites: sites };
+  const analysis = {
+    files: { [file]: createHash('sha256').update(source).digest('hex') },
+    methods_index: {
+      save: symbol('example.save', 1, 3), insert: symbol('example.insert', 4, 4),
+      property: symbol('example.methods.save', 5, 5, 'PROPERTY'),
+    },
+    edges: [edge, { ...edge, call_sites: [...sites, { file, line: 5 }] }, { ...edge, call_sites: [] }],
+  };
+  const load = text => loadJivaArchitecture(new Map([[file, text]]), { analysis });
+  const graph = await load(source);
+  assert.deepEqual(graph.edges.map(e => [e.source, e.target, e.call_sites]), [['save', 'insert', sites]]);
+  assert.equal(graph.nodes.some(node => node.id === 'property'), false);
+  assert.equal((await load(source + ' ')).edges.length, 0);
+  analysis.methods_index.alternative = symbol('example.other.save', 2, 2);
+  assert.equal((await load(source)).edges.length, 0);
+});

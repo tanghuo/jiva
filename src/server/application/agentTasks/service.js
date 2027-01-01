@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import { comfyuiImageExecutor, loadComfyuiWorkflow, recoverComfyuiImage, generateDirectImage, grokBuildImageExecutor, recoverGrokBuildImage, generateGrokBuildVideo, recoverGrokBuildVideo } from '../executorsPort.js';
+import { comfyuiImageExecutor, loadComfyuiWorkflow, recoverComfyuiImage, generateAntigravityImage, generateDirectImage, grokBuildImageExecutor, recoverGrokBuildImage, generateGrokBuildVideo, recoverGrokBuildVideo } from '../executorsPort.js';
 import { validGrokVideoOptions, maxGeneratedVideoBytes } from '../../../shared/domain/grokVideo.js';
 import { applyQwenParameters, qwenParameterSchema } from '../../../shared/domain/workflow/qwenChatParameters.js';
 import { qwenReferenceMapping, qwenReferencePath } from '../../../shared/domain/workflow/qwenMultiReference.js';
@@ -43,6 +43,9 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
     }
     const directory = await store.attemptDirectory(task.attemptId);
     for (const id of op.input.referenceArtifactIds) references.push(await store.materializeBytes((await thisContent(id, task.sessionId)).bytes, directory));
+    if (task.executor.id === 'antigravity-image') {
+      return generateAntigravityImage({ prompt: op.input.prompt, referencePaths: references }, { ...context, workspace: directory });
+    }
     if (task.executor.id === 'comfyui-qwen') {
       const loaded = await loadQwen(context.config, context.signal);
       const config = { ...context.config, ...qwenReferenceMapping(applyQwenParameters(loaded, op.input.qwenParameters)) };
@@ -162,7 +165,7 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
     createImageTurnTask(turn, session) {
       const prompt = turn.input.text, referenceArtifactIds = turn.input.artifactIds;
       let op;
-      if (session.engine === 'codex-direct' || session.engine === 'comfyui-qwen') {
+      if (['codex-direct', 'antigravity-image', 'comfyui-qwen'].includes(session.engine)) {
         if (closing || !imageConversationsEnabled()) throw agentError('WORKBENCH_DISABLED', '工作台已停用', 409);
         const limit = imageReferenceLimit(session.engine);
         if (referenceArtifactIds.length > limit) throw agentError('INVALID_REFERENCES', `参考图最多 ${limit} 张`);
@@ -172,9 +175,9 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
         }
         for (const id of referenceArtifactIds) if (repo.artifact(id, session.id).type !== 'image') throw agentError('NOT_IMAGE', '生图对话只接受图片附件');
         const config = executionConfig();
-        const settings = session.engine === 'comfyui-qwen'
-          ? qwenConnection()
-          : { model: session.data.model, codexHome: config.codexCli.codexHome, reuseLocalAuth: config.codexCli.reuseLocalAuth };
+        const settings = session.engine === 'codex-direct'
+          ? { model: session.data.model, codexHome: config.codexCli.codexHome, reuseLocalAuth: config.codexCli.reuseLocalAuth }
+          : session.engine === 'comfyui-qwen' ? qwenConnection() : {};
         op = repo.submit({ sessionId: session.id, turnId: turn.id, kind: referenceArtifactIds.length ? 'image.edit' : 'image.generate',
           input: { prompt, referenceArtifactIds, ...(turn.input.qwenParameters && { qwenParameters: turn.input.qwenParameters }) }, executor: { id: session.engine, imageConversation: true, settings } });
       } else {
@@ -208,7 +211,7 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       const video = task.kind === 'video.generate';
       try { bytes = await store.stagedResult(task.attemptId, task.data.retrieval, video ? maxGeneratedVideoBytes : undefined); }
       catch (error) {
-        if (task.executor.id === 'codex-direct' && error.code === 'ENOENT') throw agentError('RESULT_UNAVAILABLE', '本机没有收到完整图片。直连模式仅可取回本机暂存的结果，重新发送会发起新的生图请求。', 409);
+        if (['codex-direct', 'antigravity-image'].includes(task.executor.id) && error.code === 'ENOENT') throw agentError('RESULT_UNAVAILABLE', '本机没有收到完整图片。仅可取回本机暂存的结果，重新发送会发起新的生图请求。', 409);
         if (error.code !== 'ENOENT') throw error;
         if (task.executor.id === 'comfyui-qwen') {
           const ticket = task.data.metadata?.comfyui;
@@ -270,7 +273,7 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       const commit = write => repo.commitWiki(artifact.id, write);
       if (artifact.type === 'video') await wiki.importVideo(Readable.from([bytes]), `Agent-${artifact.id}.mp4`, [], false, target, commit, 'chat');
       else if (artifact.type === 'text') commit(() => ({ element: wiki.create({ body: bytes.toString('utf8'), tags: [], spaceId: target }, 'chat') }));
-      else await wiki.importImage(bytes, `Agent-${artifact.hash.slice(0, 12)}.png`, [], false, target, undefined, commit, 'chat');
+      else await wiki.importImage(bytes, `Agent-${artifact.hash.slice(0, 12)}.${artifact.mimeType.split('/')[1]}`, [], false, target, undefined, commit, 'chat');
       return repo.wikiReceipt(artifact.id);
     },
     async upload(id, bytes, file) {
@@ -294,7 +297,7 @@ export function createAgentTaskService({ repo, sessions, store, wiki, workflow, 
       }
       return references;
     },
-    async modelImage(id, sessionId) { const value = await this.content(id, sessionId); if (value.artifact.type !== 'image') throw agentError('NOT_IMAGE', '此产物不是图片'); return store.previewImage(value.bytes); },
+    async modelImage(id, sessionId, size) { const value = await this.content(id, sessionId); if (value.artifact.type !== 'image') throw agentError('NOT_IMAGE', '此产物不是图片'); return store.previewImage(value.bytes, size); },
     async fileReference(id, sessionId) { return store.fileReference(repo.artifact(Number(id), Number(sessionId))); },
     async promptAttachments(ids, sessionId) {
       const images = [], texts = [], files = [];

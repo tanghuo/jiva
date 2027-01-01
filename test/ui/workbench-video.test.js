@@ -64,6 +64,7 @@ test('image result generates a configurable Grok video, plays it, and recovers a
     await page.goto(app.url + '#workbench?session=' + session.id);
     await page.getByRole('button', { name: '生成视频', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '生成视频' });
+    assert.equal(await dialog.getByLabel(/动作提示词/).inputValue(), '');
     assert.equal(await dialog.getByLabel('时长').inputValue(), '6');
     assert.equal(await dialog.getByLabel('分辨率').inputValue(), '480p');
     await dialog.getByLabel('时长').selectOption('10');
@@ -108,4 +109,63 @@ test('image result generates a configurable Grok video, plays it, and recovers a
   assert.equal(recovered.state, 'succeeded');
   assert.equal((await json(sessionRoute)).artifacts.filter(a => a.type === 'video').length, 2);
   assert.equal(await readFile(path.join(root, 'observed.json'), 'utf8'), log);
+
+  await t.test('editing a saved video uses that version, while its first frame recalls the latest submission', { skip: !executablePath }, async () => {
+    browser = await chromium.launch({ executablePath, headless: true });
+    const page = await browser.newPage();
+    await stubWorkbenchModels(page);
+    const submissions = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/video?')) submissions.push(request);
+    });
+    await page.goto(app.url + '#workbench?session=' + session.id);
+    const original = page.locator('figure').filter({ has: page.getByText(input.prompt, { exact: true }) });
+    const edit = original.getByRole('button', { name: '修改提示词' });
+    const fromImage = page.getByRole('button', { name: '生成视频', exact: true });
+    const dialog = page.getByRole('dialog', { name: '生成视频' });
+    const motion = dialog.getByLabel(/动作提示词/);
+    async function checkOptions(prompt, duration, resolution, imageId = source.id) {
+      assert.equal(await motion.inputValue(), prompt);
+      assert.equal(await dialog.getByLabel('时长').inputValue(), String(duration));
+      assert.equal(await dialog.getByLabel('分辨率').inputValue(), resolution);
+      const frame = await dialog.getByAltText('视频首帧').getAttribute('src');
+      assert.equal(frame, `/api/agent/artifacts/${imageId}/content?sessionId=${session.id}`);
+    }
+    await fromImage.click();
+    await checkOptions('interrupt-after-output', 6, '480p');
+    await motion.fill('取消这次修改');
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await edit.click();
+    await checkOptions(input.prompt, 10, '720p');
+    assert.equal(submissions.length, 0);
+    const addition = '，树叶随风摆动。远处有缓缓飘过的白云，镜头向右平移，最后停在树梢的一片新叶上。';
+    await page.keyboard.insertText(addition);
+    const revised = input.prompt + addition;
+    assert.equal(await motion.inputValue(), revised);
+    await dialog.getByRole('button', { name: '开始生成' }).click();
+    await page.locator('figcaption').getByText(revised, { exact: true }).waitFor();
+    assert.equal(submissions.length, 1);
+    assert.equal(new URL(submissions[0].url()).pathname, `/api/agent/artifacts/${source.id}/video`);
+    const next = submissions[0].postDataJSON();
+    assert.notEqual(next.operationId, posted.operationId);
+    assert.deepEqual({ ...next, operationId: input.operationId }, { ...input, prompt: revised });
+    await page.reload();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fromImage.click();
+    await checkOptions(revised, 10, '720p');
+    await page.keyboard.press('Escape');
+    await edit.click();
+    await checkOptions(input.prompt, 10, '720p');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByLabel('生成视频预览').count(), 3);
+    const caption = page.locator('figcaption').filter({ hasText: revised });
+    assert.ok(await caption.evaluate(node => node.scrollWidth <= node.clientWidth));
+
+    await json(sessionRoute + '/turns', { text: '一朵花', requestKey: randomUUID() });
+    const flower = await until(d => d.artifacts.find(a => a.type === 'image' && a.id !== source.id));
+    await page.locator(`[data-turn-id="${flower.turnId}"]`).getByRole('button', { name: '生成视频', exact: true }).click();
+    await checkOptions('', 6, '480p', flower.id);
+    await page.keyboard.press('Escape');
+    assert.equal(submissions.length, 1);
+  });
 });

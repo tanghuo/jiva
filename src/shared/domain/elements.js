@@ -5,6 +5,7 @@ export const maxImageBytes = 25 * 1024 * 1024;
 export const maxVideoBytes = 1024 * 1024 * 1024;
 export const imagePreviewWidths = [400, 800, 1200, 1600];
 export const maxElementTags = 30;
+export const maxElementBatch = 100;
 export const maxTagLength = 60;
 
 export function elementTags(value, { existing = [] } = {}) {
@@ -144,6 +145,10 @@ export function elementQuery(params) {
   const sort = params.get("sort") || "updated";
   validateElementSort(sort, kind);
   const tags = elementTags(params.getAll("tag").filter(Boolean)).map((tag) => tag.toLowerCase());
+  const untagged = params.get("untagged");
+  if (untagged !== null && (!["0", "1"].includes(untagged) || (untagged === "1" && tags.length))) {
+    throw elementError("无效的未加标签筛选");
+  }
   const tagMatch = params.get("tagMatch") ?? "any";
   if (!["any", "all"].includes(tagMatch)) throw elementError("无效的标签匹配方式");
   if (q.length > maxElementBody || (kind && !elementKinds.includes(kind)) || !["active", "library", "trash"].includes(scope)) {
@@ -158,6 +163,7 @@ export function elementQuery(params) {
   if (stackSimilar !== null && !["0", "1"].includes(stackSimilar)) throw elementError("无效的堆叠选项");
   return { q, kind, scope, tags, page, pageSize, ...(params.has("tagMatch") ? { tagMatch } : {}), ...(params.has("throughPage") ? { throughPage } : {}),
     ...(material !== null ? { material: material === "1" } : {}),
+    ...(untagged === "1" ? { untagged: true } : {}),
     ...(params.has("sort") ? { sort } : {}),
     ...(stackSimilar === "1" ? { stackSimilar: true } : {}), ...(stackOf !== null ? { stackOf: elementId(stackOf) } : {}) };
 }

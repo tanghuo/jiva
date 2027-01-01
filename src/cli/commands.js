@@ -1,12 +1,15 @@
+import { elementKinds } from "../shared/domain/elements.js";
+
 // This catalogue drives both argument validation and offline agent discovery.
 const string = (description, extra = {}) => ({ type: "string", description, ...extra });
 const flag = (description) => ({ type: "boolean", description });
 const integer = (description, min = 1, max = Number.MAX_SAFE_INTEGER) => string(description, { integer: true, min, max });
 const choice = (description, choices) => string(description, { choices });
 const paging = { page: integer("Page, starting at 1"), "page-size": integer("Results per page (default 36)", 1, 100) };
-const filters = { q: string("Search text or original media filename"), kind: choice("Content kind", ["text", "image", "video", "session", "activity"]), tag: string("Exact tag name"), ...paging };
+const space = { "space-id": integer("Content space ID (default: the library's default space)") };
+const filters = { ...space, q: string("Search text or original media filename"), kind: choice("Content kind", elementKinds), tag: string("Exact tag name"), ...paging };
 const input = { input: string("UTF-8 JSON object file, or - for stdin"), data: string("Inline JSON object; mutually exclusive with --input") };
-const content = { ...input, body: string("Full text, preserving whitespace"), "body-file": string("UTF-8 text file, or - for stdin"), tag: string("Tag; repeat to set multiple tags", { multiple: true }) };
+const content = { ...space, ...input, body: string("Full text, preserving whitespace"), "body-file": string("UTF-8 text file, or - for stdin"), tag: string("Tag; repeat to set multiple tags", { multiple: true }) };
 
 export const globalOptions = {
   'token-file': string('Local management credential file for explicit --url; otherwise JIVA_TOKEN_FILE'),
@@ -49,16 +52,19 @@ export const commands = [
   { name: "organize undo", args: ["id"], description: "Conditionally undo only this result's additions; preserve subsequent edits", method: "POST", route: "/api/organization/results/:id/undo" },
   { name: "status", description: "Identify the connected server and data directory", action: "status" },
   { name: "read", args: ["id"], description: "Read full content, one page of related content, and tag-relation cards", action: "read", options: paging },
-  { name: "elements list", description: "Search and page through content (including full text)", method: "GET", route: "/api/elements", options: { ...filters, scope: choice("Content scope (default active)", ["active", "trash"]) } },
+  { name: "spaces list", description: "List content spaces and their IDs", method: "GET", route: "/api/spaces" },
+  { name: "elements add-tags", description: "Append tags to 1–100 items in one transaction, preserving existing tags", method: "POST", route: "/api/elements/tags", action: "addTags",
+    options: { ...space, ids: string("Comma-separated element IDs", { required: true }), tag: string("Tag to add; repeat to add more", { required: true, multiple: true }) } },
+  { name: "elements list", description: "Search and page through content (including full text)", method: "GET", route: "/api/elements", options: { ...filters, untagged: flag("Only items with no direct tags"), scope: choice("Content scope (default library)", ["library", "active", "trash"]) } },
   { name: "elements get", args: ["id"], description: "Read one active element, including full text or media metadata", method: "GET", route: "/api/elements/:id" },
   { name: "elements create", description: "Create a text element", method: "POST", route: "/api/elements", action: "content", options: content, example: { body: "A note\n  with whitespace", tags: ["reference"] } },
   { name: "elements update", args: ["id"], description: "Replace supplied text/tags; omitted fields are preserved", method: "PATCH", route: "/api/elements/:id", action: "content", options: content, example: { tags: [] } },
-  { name: "elements trash", args: ["id"], description: "Move an active element to recoverable trash", method: "DELETE", route: "/api/elements/:id" },
-  { name: "elements restore", args: ["id"], description: "Restore an element from trash", method: "POST", route: "/api/elements/:id/restore" },
+  { name: "elements trash", args: ["id"], description: "Move an active element to recoverable trash", method: "DELETE", route: "/api/elements/:id", options: space },
+  { name: "elements restore", args: ["id"], description: "Restore an element from trash", method: "POST", route: "/api/elements/:id/restore", options: space },
   { name: "elements download", args: ["id"], description: "Stream original image, video or UTF-8 text to a new local file", method: "GET", route: "/api/elements/:id/download", action: "download", options: { output: string("Required output file; existing files are never overwritten", { required: true }) } },
-  { name: "images import", args: ["file"], description: "Import a local image; identical bytes reuse existing content and merge tags", method: "POST", route: "/api/images", action: "image", options: { tag: string("Tag; repeat to add multiple tags", { multiple: true }) } },
-  { name: "videos import", args: ["file"], description: "Stream a local MP4/M4V, WebM or MOV video, up to 1 GiB; identical bytes reuse content and merge tags", method: "POST", route: "/api/videos", action: "video", options: { tag: string("Tag; repeat to add multiple tags", { multiple: true }) } },
-  { name: "tags list", description: "List tag names, including those used only by trash", method: "GET", route: "/api/tags" },
+  { name: "images import", args: ["file"], description: "Import a local image; identical bytes reuse existing content and merge tags", method: "POST", route: "/api/images", action: "image", options: { ...space, tag: string("Tag; repeat to add multiple tags", { multiple: true }) } },
+  { name: "videos import", args: ["file"], description: "Stream a local MP4/M4V, WebM or MOV video, up to 1 GiB; identical bytes reuse content and merge tags", method: "POST", route: "/api/videos", action: "video", options: { ...space, tag: string("Tag; repeat to add multiple tags", { multiple: true }) } },
+  { name: "tags list", description: "List tag names, including those used only by trash", method: "GET", route: "/api/tags", options: space },
   { name: "markers list", args: ["id"], description: "Page through a video's time markers, ordered by start time", method: "GET", route: "/api/elements/:id/markers", options: { q: string("Search marker notes or tags"), tag: filters.tag, ...paging } },
   { name: "markers get", args: ["id"], description: "Read one marker by marker ID", method: "GET", route: "/api/video-markers/:id" },
   { name: "markers create", args: ["id"], description: "Add a point or range to a video; same requestKey and payload reuse the marker", method: "POST", route: "/api/elements/:id/markers", action: "input", options: input,
@@ -76,8 +82,8 @@ export const commands = [
   { name: "tag-relations members", args: ["id"], description: "Page through active members of a tag relation (ID is a tag-relation ID)", method: "GET", route: "/api/tag-relations/:id/members", options: paging },
   { name: "tag-relations rename", args: ["id"], description: "Rename a tag relation for all its members", method: "PATCH", route: "/api/tag-relations/:id", action: "relationName", options: { name: string("Relationship name", { required: true }), direction: choice("Direction relative to returned sourceId/targetId", ["symmetric", "forward", "reverse"]), "reverse-name": string("Label at the opposite end") } },
   { name: "tag-relations delete", args: ["id"], description: "Remove a tag relation; tags and content are preserved", method: "DELETE", route: "/api/tag-relations/:id" },
-  { name: "trash purge", description: "Permanently delete selected trash IDs OR all trash; requires --yes", method: "POST", route: "/api/trash/purge", action: "purge", destructive: true, options: { ids: string("Comma-separated element IDs, at most 100"), all: flag("Purge all trash, including other pages and filters"), yes: flag("Explicitly acknowledge permanent deletion") } },
-  { name: "canvas get", description: "Read a bounded graph; inspect response limits before assuming completeness", method: "GET", route: "/api/canvas", options: { q: filters.q, tag: filters.tag, view: choice("Canvas view", ["flat", "tags"]), ids: string("Comma-separated element IDs"), "group-ids": string("Comma-separated tag group IDs"), expand: integer("Expand direct relations of this element"), limit: integer("Additional nodes to load (default 100)", 0, 100) } },
+  { name: "trash purge", description: "Permanently delete selected trash IDs OR all trash in one space; requires --yes", method: "POST", route: "/api/trash/purge", action: "purge", destructive: true, options: { ...space, ids: string("Comma-separated element IDs, at most 100"), all: flag("Purge all trash in this space across all filters and pages"), yes: flag("Explicitly acknowledge permanent deletion") } },
+  { name: "canvas get", description: "Read a bounded graph; inspect response limits before assuming completeness", method: "GET", route: "/api/canvas", options: { ...space, q: filters.q, tag: filters.tag, view: choice("Canvas view", ["flat", "tags"]), ids: string("Comma-separated element IDs"), "group-ids": string("Comma-separated tag group IDs"), expand: integer("Expand direct relations of this element"), limit: integer("Additional nodes to load (default 100)", 0, 100) } },
   { name: "canvas save", description: "Save element positions", method: "PUT", route: "/api/canvas/layout", action: "input", options: input, example: { positions: [{ id: 1, x: 100, y: 200 }] } },
   { name: "sharing status", description: "Read local-network sharing configuration and runtime state", method: "GET", route: "/api/lan-sharing" },
   { name: "sharing configure", description: "Save sharing port, auto-start, LAN editing and pairing preferences", method: "PUT", route: "/api/lan-sharing", action: "input", options: input, example: { port: 8766, autoStart: false } },
@@ -98,6 +104,7 @@ export function schema(selected = commands) {
       "Related edges are undirected; title edges point from source text to target. Tag relations track current tag membership dynamically.",
       "No automatic mutation retries: a timed-out write may have succeeded. Inspect state before retrying. Text creation is not idempotent; identical image/video bytes reuse content.",
       "Element update replaces tags when supplied; omitted fields are preserved. Marker update replaces all editable fields and requires revision; times are integer milliseconds, endMs:null means a point. Marker IDs are separate from element IDs.",
+      "Use spaces list to resolve IDs. Commands with --space-id use the default space when omitted, independently of the UI selection.",
       "Purge requires --yes and one of --ids/--all. Partial failures exit 1 with the complete API result in error.details; cleanupFailed means records were deleted but file cleanup failed.",
       "Organization jobs and results are durable. Acceptance is not completion; inspect the relevant status and errors.",
     ],

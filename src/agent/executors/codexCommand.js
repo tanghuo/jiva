@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 async function resolveCandidates(candidates) {
@@ -14,6 +14,29 @@ async function resolveCandidates(candidates) {
   }
 }
 
+// Desktop stages the CLI and other tools in separate content-addressed directories.
+const desktopBuild = /^[a-f0-9]{16}$/i;
+
+async function missingDesktopBuild(bin, name) {
+  if (!path.isAbsolute(name) || path.basename(name).toLowerCase() !== "codex.exe") return false;
+  const dir = path.dirname(name);
+  if (!desktopBuild.test(path.basename(dir)) || path.relative(bin, path.dirname(dir))) return false;
+  try { await lstat(name); return false; } catch (error) { return error.code === "ENOENT"; }
+}
+
+async function resolveDesktopCodex(bin) {
+  const entries = await readdir(bin, { withFileTypes: true }).catch(() => []);
+  const builds = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !desktopBuild.test(entry.name)) continue;
+    const file = path.join(bin, entry.name, "codex.exe");
+    const info = await lstat(file).catch(() => null);
+    if (info?.isFile()) builds.push({ file, modified: info.mtimeMs });
+  }
+  builds.sort((a, b) => b.modified - a.modified || a.file.localeCompare(b.file));
+  return resolveCandidates(builds.map(build => build.file));
+}
+
 export async function resolveCodexCommand(config) {
   const name = config.codexCli.executable.trim();
   const candidates = path.isAbsolute(name) ? [name] : (process.env.PATH || "").split(path.delimiter)
@@ -21,10 +44,21 @@ export async function resolveCodexCommand(config) {
     .flatMap((dir) => process.platform === "win32" && !path.extname(name) ? [path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`), path.join(dir, name)] : [path.join(dir, name)]);
   const command = await resolveCandidates(candidates);
   if (command) return command;
-  // Only the default command opts into discovery; explicit overrides must not silently fall back.
-  if (name === "codex" && process.platform === "win32") {
+  const auto = name === "codex" && process.platform === "win32";
+  if (auto && process.env.APPDATA) {
+    const npm = await resolveCandidates([path.join(process.env.APPDATA, "npm/node_modules/@openai/codex/bin/codex.js")]);
+    if (npm) return npm;
+  }
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+    const bin = path.join(process.env.LOCALAPPDATA, "OpenAI/Codex/bin");
+    // A retired desktop path may move only within the same installation, never to PATH or another provider.
+    if (auto || await missingDesktopBuild(bin, name)) {
+      const desktop = await resolveDesktopCodex(bin);
+      if (desktop) return desktop;
+    }
+  }
+  if (auto) {
     const installed = [];
-    if (process.env.APPDATA) installed.push(path.join(process.env.APPDATA, "npm/node_modules/@openai/codex/bin/codex.js"));
     const roots = [
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Programs"),
       process.env.ProgramFiles,

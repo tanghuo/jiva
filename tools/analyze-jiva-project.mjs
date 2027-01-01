@@ -1,9 +1,10 @@
 import { mkdir, writeFile, readFile, rename } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanProject } from '../src/server/assets/codeProjectFiles.js';
+import { analysisHash } from '../src/server/application/codeProjects/architecture.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const work = path.join(root, '.local', 'codeboarding-runs', randomUUID());
@@ -18,7 +19,7 @@ for (const [file, text] of scan.texts) {
   const target = path.join(input, file);
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, text);
-  hashes[file] = createHash('sha256').update(text).digest('hex');
+  hashes[file] = analysisHash(text);
 }
 await writeFile(path.join(input, 'jsconfig.json'), JSON.stringify({ compilerOptions: { allowJs: true, checkJs: false, jsx: 'react-jsx', target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler' }, include: ['src/**/*'] }));
 await writeFile(path.join(input, 'package.json'), '{"name":"jiva-analysis-input","type":"module","private":true}');

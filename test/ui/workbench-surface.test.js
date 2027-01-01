@@ -8,6 +8,154 @@ import { createServer, chromium, fetch } from '../helpers/authenticatedServer.js
 import { resolveBrowserPath } from '../resolveBrowserPath.js';
 
 const executablePath = resolveBrowserPath();
+test('recent session menus pin across reloads and archive or restore without deleting history', { timeout: 30000, skip: !executablePath }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-recent-menu-'));
+  let app, browser;
+  t.after(async () => { await browser?.close(); await app?.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
+  app = await createServer({ port: 0, dataDir: root, agentWorkbenchEnabled: true });
+  async function api(route, data) {
+    const response = await fetch(new URL('/api/agent/' + route, app.url), data && {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+    });
+    assert.ok(response.ok, response.ok ? undefined : await response.text());
+    return response.json();
+  }
+  const workspace = await api('workspaces', { kind: 'scratch', trusted: true });
+  const add = title => api('sessions', { workspaceId: workspace.id, engine: 'grok-build', title });
+  const first = await add('甲');
+  await add('乙');
+  browser = await chromium.launch({ executablePath, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  await stubWorkbenchModels(page);
+  await page.goto(app.url + '#workbench');
+  const rows = page.locator('.workbench-recent');
+  const titles = () => rows.locator('.workbench-thread-label').allTextContents();
+  const menu = page.locator('.workbench-recent-row').filter({ hasText: '甲' }).getByRole('button', { name: '会话操作' });
+  await rows.filter({ hasText: '甲' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '置顶会话' }).click();
+  await rows.first().getByLabel('已置顶').waitFor();
+  assert.deepEqual(await titles(), ['甲', '乙']);
+  assert.ok(page.url().endsWith('#workbench'));
+  await add('丙');
+  await page.reload();
+  await rows.nth(2).waitFor();
+  await rows.nth(1).press('Alt+ArrowUp');
+  assert.deepEqual(await titles(), ['甲', '丙', '乙']);
+  await menu.click();
+  await page.getByRole('menuitem', { name: '取消置顶' }).click();
+  await page.locator('.workbench-recent-pin').waitFor({ state: 'detached' });
+  assert.deepEqual(await titles(), ['丙', '乙', '甲']);
+  await rows.last().click();
+  await menu.click();
+  await page.getByRole('menuitem', { name: '删除（归档）' }).click();
+  await menu.waitFor({ state: 'detached' });
+  assert.ok(page.url().endsWith('#workbench'));
+  await page.reload();
+  await rows.nth(1).waitFor();
+  assert.deepEqual(await titles(), ['丙', '乙']);
+  assert.equal((await api('sessions/' + first.id)).session.data.title, '甲');
+  await page.getByRole('button', { name: '已归档会话', exact: true }).click();
+  await page.getByRole('button', { name: '恢复会话：甲' }).click();
+  await page.getByText('暂无已归档会话').waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor();
+  assert.deepEqual(await titles(), ['丙', '乙', '甲']);
+});
+
+test('recent conversations move by drag or keyboard without switching sessions or rearranging projects', { timeout: 30000, skip: !executablePath }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-recent-order-'));
+  let app, browser;
+  t.after(async () => { await browser?.close(); await app?.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  app = await createServer({ port: 0, dataDir: path.join(root, 'data'), agentWorkbenchEnabled: true });
+  async function post(route, data) {
+    const response = await fetch(new URL('/api/agent/' + route, app.url), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+    });
+    assert.ok(response.ok, response.ok ? undefined : await response.text());
+    return response.json();
+  }
+  const workspace = await post('workspaces', { kind: 'project', path: project, name: '项目', trusted: true });
+  const add = title => post('sessions', { workspaceId: workspace.id, engine: 'grok-build', title });
+  const first = await add('甲');
+  await add('乙');
+  await add('丙');
+  browser = await chromium.launch({ executablePath, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  await stubWorkbenchModels(page);
+  await page.goto(app.url + '#workbench');
+  const rows = page.locator('.workbench-recent');
+  const titles = () => rows.locator('.workbench-thread-label').allTextContents();
+  const reset = page.getByRole('button', { name: '恢复时间排序' });
+  await rows.nth(2).waitFor();
+  assert.deepEqual(await titles(), ['丙', '乙', '甲']);
+  const beginDrag = async (from, to) => {
+    const start = await rows.nth(from).boundingBox(), end = await rows.nth(to).boundingBox();
+    await page.mouse.move(start.x + 45, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + 45, end.y + end.height / 2, { steps: 5 });
+    await page.locator('.workbench-recent[data-dragging]').waitFor();
+  };
+  await beginDrag(2, 0);
+  await page.mouse.up();
+  await reset.waitFor();
+  assert.deepEqual(await titles(), ['甲', '丙', '乙']);
+  assert.equal(page.url().endsWith('#workbench'), true);
+  assert.deepEqual(await page.locator('.workbench-thread .workbench-thread-label').allTextContents(), ['丙', '乙', '甲']);
+  await rows.first().click();
+  await page.locator('.workbench-recent[aria-current]').waitFor();
+  assert.ok(page.url().endsWith(`#workbench?session=${first.id}`));
+  await beginDrag(1, 2);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await titles(), ['甲', '丙', '乙']);
+  await beginDrag(2, 0);
+  await page.mouse.move(900, 300);
+  await page.mouse.up();
+  assert.deepEqual(await titles(), ['甲', '丙', '乙']);
+  assert.ok(page.url().endsWith(`#workbench?session=${first.id}`));
+  await beginDrag(0, 2);
+  await page.mouse.up();
+  assert.deepEqual(await titles(), ['丙', '乙', '甲']);
+  await rows.last().press('Alt+ArrowUp');
+  assert.deepEqual(await titles(), ['丙', '甲', '乙']);
+  assert.equal(await page.locator('.workbench-recent[aria-current] .workbench-thread-label').textContent(), '甲');
+  await add('丁');
+  await page.reload();
+  await rows.nth(3).waitFor();
+  assert.deepEqual(await titles(), ['丁', '丙', '甲', '乙']);
+  await reset.click();
+  assert.deepEqual(await titles(), ['丁', '丙', '乙', '甲']);
+  await page.reload();
+  await rows.nth(3).waitFor();
+  assert.deepEqual(await titles(), ['丁', '丙', '乙', '甲']);
+
+  // Keep the pointer at each edge while the rail scrolls beneath it.
+  for (let i = 1; i <= 20; i++) await add(`新会话 ${i}`);
+  await page.setViewportSize({ width: 1280, height: 680 });
+  await page.reload();
+  await rows.nth(23).waitFor();
+  const rail = await page.locator('.workbench-sessions').boundingBox();
+  assert.ok((await page.locator('.workbench-recent-list').boundingBox()).height > rail.height);
+  await beginDrag(0, 1);
+  await page.mouse.move(rail.x + 60, rail.y + rail.height - 2);
+  await page.waitForFunction(() => {
+    const nav = document.querySelector('.workbench-sessions');
+    return nav.scrollTop > 0 && nav.scrollTop + nav.clientHeight >= nav.scrollHeight - 1;
+  });
+  await page.mouse.up();
+  assert.equal((await titles()).at(-1), '新会话 20');
+  await beginDrag(23, 22);
+  await page.mouse.move(rail.x + 60, rail.y + 2);
+  await page.waitForFunction(() => document.querySelector('.workbench-recent-list').getBoundingClientRect().top >=
+    document.querySelector('.workbench-sessions').getBoundingClientRect().top);
+  await page.mouse.up();
+  assert.equal((await titles())[0], '新会话 20');
+});
+
 test('workbench search palette filters actions, searches titles and opens the matching turn from a same-title chat', { timeout: 30000, skip: !executablePath }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-session-search-'));
   let app, browser;

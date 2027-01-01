@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { request } from '../../api.js';
-import useWorkbenchModels from './useWorkbenchModels.js';
+import useWorkbenchModels, { promptRefinerOptions } from './useWorkbenchModels.js';
 
 const engineNames = { 'codex-cli': 'Codex', 'grok-build': 'Grok' };
 
@@ -62,7 +62,8 @@ export default function WorkbenchSettings({ active, disabled, onDirtyChange, reg
         </select></label>
         {chosen && <><label>默认优化模型<input value={chosen.model} list={listId} maxLength={120} disabled={disabled}
           placeholder="选择或输入模型 ID，留空沿用该引擎配置" onChange={event => edit({ promptRefinerDefault: { engine: chosen.engine, model: event.target.value } })} /></label>
-          <datalist id={listId}>{modelList?.models?.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</datalist></>}
+          <datalist id={listId}>{Array.from(promptRefinerOptions(chosen.engine, modelList?.models), ([id, label]) =>
+            <option key={id} value={id}>{label}</option>)}</datalist></>}
         {modelList?.error && <p className="wiki-muted">模型列表读取失败，可直接填写模型 ID。 <button type="button" className="text-button" disabled={disabled} onClick={() => load(chosen.engine, true)}>重试读取模型</button></p>}
         <p className="wiki-muted">生图输入框的「优化模型」选「默认」时使用这里的配置。单独选过的模型优先。</p>
         <button type="button" className="text-button" disabled={disabled} onClick={onConnections}>设置工作台共用文字模型</button>

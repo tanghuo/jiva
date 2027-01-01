@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import sharp from 'sharp';
 import { chromium, createServer, fetch } from '../helpers/authenticatedServer.js';
 import { stubWorkbenchModels } from '../helpers/workbenchModels.js';
 import { resolveBrowserPath } from '../resolveBrowserPath.js';
@@ -133,4 +134,56 @@ test('empty library, settings navigation and workflow creation keep actions in v
   const box = await blank.boundingBox();
   assert.ok(box.y >= 0 && box.y + box.height <= phone.height);
   await blank.click({ trial: true });
+});
+
+test('chat can insert a note, attach a library image and save only text without sending or losing its draft', options, async t => {
+  const { page, button, url } = await setup(t);
+  const created = await fetch(new URL('api/elements', url), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body: '采光记录' }),
+  });
+  assert.equal(created.status, 201);
+  const image = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#62a080' } }).png().toBuffer();
+  const upload = await fetch(new URL('api/images', url), { method: 'POST', headers: { 'x-file-name': 'light.png' }, body: image });
+  assert.equal(upload.status, 201);
+  const sends = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/api\/agent[^/]*\/(sessions|workspaces)\b/.test(req.url())) sends.push(req.url());
+  });
+  await page.goto(url + '#workbench');
+  const input = page.getByLabel('任务内容');
+  await input.fill('总结：。');
+  await input.evaluate(node => node.setSelectionRange(3, 3));
+  await button('选入草稿').click();
+  const picker = page.getByRole('dialog', { name: '选入草稿' });
+  await picker.getByRole('button', { name: '选择：采光记录' }).click();
+  await picker.getByText('图片', { exact: true }).click();
+  await picker.locator('.library-picker-item').click();
+  await picker.getByRole('button', { name: '加入草稿（2）' }).click();
+  await picker.waitFor({ state: 'hidden' });
+  await button('移除参考图').waitFor();
+  const text = '总结：采光记录。';
+  assert.equal(await input.inputValue(), text);
+  assert.deepEqual(await input.evaluate(el => [el.selectionStart, el === document.activeElement]), [7, true]);
+  await page.setViewportSize(phone);
+  await button('仅存文字').click();
+  const editor = page.getByRole('dialog', { name: '添加内容' });
+  assert.equal(await editor.getByLabel('文字', { exact: true }).inputValue(), text);
+  assert.equal(await editor.locator('img').count(), 0);
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await page.locator('.wiki-text-document pre').waitFor();
+  await page.goBack();
+  await button('移除参考图').waitFor();
+  assert.equal(await input.inputValue(), text);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await button('移除参考图').click();
+  await button('存为笔记').waitFor();
+  await input.fill('文'.repeat(12001));
+  assert.ok(await button('存为笔记').isDisabled());
+  await page.getByRole('status').filter({ hasText: '当前超出 1 字' }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await input.fill(text);
+  assert.ok(await button('存为笔记').isEnabled());
+  assert.deepEqual(sends, []);
+  const elements = await (await fetch(new URL('api/elements', url))).json();
+  assert.equal(elements.elements.length, 3);
 });

@@ -1,3 +1,6 @@
+import { createNoteExportRepository } from "./noteExportRepository.js";
+import { literalMatch, tagMatchClause } from "./libraryMatch.js";
+import { editedContent } from "../../shared/domain/elementEdits.js";
 import { relationDirection, storedDirection } from "./relationDirection.js";
 import { elementError, maxElementTags, relationName, validateElementSort } from "../../shared/domain/elements.js";
 import { createCanvasRepository } from "./canvasRepository.js";
@@ -5,7 +8,10 @@ import { createVocabularyRepository } from "./vocabularyRepository.js";
 import { createVideoMarkerRepository } from "./videoMarkerRepository.js";
 import { relationRole } from "../../shared/domain/relationRoles.js";
 import { similarStacks } from "./similarStacks.js";
+import { createLinkedNoteRepository } from "./linkedNoteRepository.js";
+import { createDeskRepository } from "./deskRepository.js";
 import { createSpaceRepository } from "./spaceRepository.js";
+import { appendElementTags } from "./appendElementTags.js";
 import { maxAlbumItems } from '../../shared/domain/albums.js';
 
 const kinds = { text: 1, image: 2, session: 3, video: 5, album: 6 };
@@ -18,6 +24,7 @@ function present(row) {
     id: row.id, kind: kindNames[row.kind], body: row.body,
     ...(row.space_id != null ? { spaceId: row.space_id } : {}),
     material: Boolean(row.is_material),
+    ...(row.excerpt_source ? { excerptSource: JSON.parse(row.excerpt_source) } : {}),
     creationSource: Object.keys(creationSources).find((key) => creationSources[key] === row.creation_source) || "unknown",
     ...(row.local_only ? { localOnly: true } : {}), ...(row.record_data ? { record: JSON.parse(row.record_data) } : {}),
     createdAt: row.created_at, updatedAt: row.updated_at, deletedAt: row.deleted_at,
@@ -53,7 +60,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
   const hasReferences = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_reference_meta'").get());
   const hasCapabilities = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='element_capabilities'").get());
   const hasUsage = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='element_usage_events'").get());
-  const spaces = hasSpaces ? createSpaceRepository(db) : null;
+  const spaces = hasSpaces ? createSpaceRepository(db, { publicOnly, hasAlbums }) : null;
   function resolveSpaceId(spaceId) {
     if (!spaces) return null;
     return spaces.resolveSpaceId(spaceId);
@@ -61,6 +68,22 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
   function elementSpaceId(elementId) {
     if (!hasSpaces) return null;
     return db.prepare("SELECT space_id AS id FROM elements WHERE id=?").get(elementId)?.id ?? null;
+  }
+  function trashTarget(id, spaceId) {
+    // Migration callers can still purge by ID before the spaces migration runs.
+    const row = db.prepare(`SELECT kind, deleted_at, local_only${hasSpaces ? ", space_id" : ""} FROM elements WHERE id=?`).get(id);
+    if (!row) return null;
+    if ((spaceId != null && row.space_id !== spaceId) || (publicOnly && row.local_only)) {
+      throw elementError("当前空间中没有此内容", 404);
+    }
+    // A stale membership must not change or detach an item in another space.
+    if (hasAlbums && hasSpaces && (row.kind === 6 || row.kind === 2)) {
+      const [self, related] = row.kind === 6 ? ["album_id", "image_id"] : ["image_id", "album_id"];
+      const mismatch = db.prepare(`SELECT 1 FROM album_items a JOIN elements e ON e.id=a.${related}
+        WHERE a.${self}=? AND e.space_id<>? LIMIT 1`).get(id, row.space_id);
+      if (mismatch) throw elementError("图集和成员不在同一空间，无法更改", 409);
+    }
+    return row;
   }
   let listStamp, stackStamp, stackCache;
   const groupedLists = new Map();
@@ -79,7 +102,8 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
     if (nextStackStamp !== stackStamp || db.isTransaction) { stackStamp = db.isTransaction ? null : nextStackStamp; stackCache = null; }
     return stackCache ||= similarStacks(db, { publicOnly });
   }
-  const selectElement = `SELECT e.*, ${hasDimensions ? "i.width AS image_width,i.height AS image_height," : ""} ${hasVideos ? "coalesce(i.mime_type,v.mime_type) AS mime_type, coalesce(i.byte_size,v.byte_size) AS byte_size, coalesce(i.original_name,v.original_name) AS original_name" : "i.mime_type, i.byte_size, i.original_name"}, rec.data AS record_data,
+  const linkedNotes = createLinkedNoteRepository(db, { transaction, get, createText, relateWithChange, resolveSpaceId });
+  const selectElement = `SELECT e.*, ${linkedNotes.sourceColumn} ${hasDimensions ? "i.width AS image_width,i.height AS image_height," : ""} ${hasVideos ? "coalesce(i.mime_type,v.mime_type) AS mime_type, coalesce(i.byte_size,v.byte_size) AS byte_size, coalesce(i.original_name,v.original_name) AS original_name" : "i.mime_type, i.byte_size, i.original_name"}, rec.data AS record_data,
     ${hasCapabilities ? '(SELECT data FROM element_capabilities WHERE element_id=e.id AND kind=1) AS learning_data, (SELECT revision FROM element_capabilities WHERE element_id=e.id AND kind=1) AS learning_revision,' : ''}
     ${hasMarkers ? `(SELECT count(*) FROM video_marker_links ml JOIN video_markers m ON m.id=ml.marker_id JOIN elements owner ON owner.id=m.video_id WHERE ml.target_id=e.id AND owner.deleted_at IS NULL${hasSpaces ? " AND owner.space_id=e.space_id" : ""}${publicOnly ? " AND owner.local_only=0" : ""}) AS video_reference_count,` : ""}
     ${hasReferences ? 'am.display_type AS album_display_type,' : ''}
@@ -90,8 +114,8 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
       ) AS album_cover_image_id,
       (SELECT count(*) FROM album_items ai JOIN elements ie ON ie.id=ai.image_id WHERE ai.album_id=e.id AND ie.deleted_at IS NULL) AS album_item_count,` : ""}
     (SELECT json_group_array(name) FROM (
-      SELECT t.name FROM canonical_element_tags et JOIN tags t ON t.id=et.tag_id
-      WHERE et.element_id=e.id ORDER BY t.id
+      SELECT DISTINCT t.name,t.canonical_id FROM element_tags et JOIN resolved_tags t ON t.id=et.tag_id
+      WHERE et.element_id=e.id ORDER BY t.canonical_id
     )) AS tags,
     (SELECT json_group_array(json_object('name',t.name,'resultId',b.result_id))
       FROM organization_bindings b JOIN resolved_tags t ON t.id=b.tag_id WHERE b.element_id=e.id) AS ai_tags
@@ -111,6 +135,20 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
 
   function get(id) {
     return present(db.prepare(`${selectElement} WHERE e.id = ? AND e.deleted_at IS NULL${visibility}`).get(id));
+  }
+
+  function createText(content) {
+    return transaction(() => { const id = insert("text", content); addTags(id, content.tags); return get(id); });
+  }
+
+  function elementsById(spaceId, ids, materialsOnly = false) {
+    if (!ids.length) return [];
+    // Look up a short list by primary key. Joining json_each directly can scan the entire space.
+    const rows = db.prepare(`${selectElement} WHERE e.id IN (SELECT value FROM json_each(?))
+      AND e.space_id=? AND e.deleted_at IS NULL${visibility}${materialsOnly ? " AND e.kind IN(1,2)" : ""}`)
+      .all(JSON.stringify(ids), spaceId);
+    const byId = new Map(rows.map(row => [row.id, present(row)]));
+    return ids.map(id => byId.get(id)).filter(Boolean);
   }
 
   function saveLearning(id, snapshot, data, status) {
@@ -275,6 +313,41 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
     }
   }
 
+  function update(id, content, spaceId) {
+    return transaction(() => {
+      const updateSpace = elementSpaceId(id);
+      if (spaceId != null && updateSpace !== spaceId) throw elementError("当前空间中没有此内容", 404);
+      // A changed text no longer supports an untouched AI similarity judgment.
+      // Detach its binding first so invalidation is not recorded as human rejection.
+      const stale = db.prepare(`SELECT DISTINCT b.relation_id AS id FROM organization_bindings b
+        JOIN canonical_element_relations r ON r.id=b.relation_id
+        JOIN elements a ON a.id=r.source_id JOIN elements z ON z.id=r.target_id
+        JOIN elements changed ON changed.id=?
+        WHERE b.modified=0 AND r.kind=1 AND r.name='相似' AND r.direction=0 AND a.kind=1 AND z.kind=1
+          AND (r.source_id=changed.id OR r.target_id=changed.id) AND changed.deleted_at IS NULL AND changed.body<>?`)
+        .all(id, content.body).map((row) => row.id);
+      if (stale.length) {
+        const ids = JSON.stringify(stale);
+        db.prepare("DELETE FROM organization_bindings WHERE relation_id IN(SELECT value FROM json_each(?))").run(ids);
+        db.prepare("DELETE FROM element_relations WHERE id IN(SELECT value FROM json_each(?))").run(ids);
+      }
+      const result = db.prepare("UPDATE elements SET body = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
+        .run(content.body, new Date().toISOString(), id);
+      if (!result.changes) throw elementError("内容不存在或已移入回收站", 404);
+      if (updateSpace == null) {
+        db.prepare(`DELETE FROM element_tags WHERE element_id=? AND tag_id NOT IN
+          (SELECT id FROM resolved_tags WHERE normalized_name IN (SELECT value FROM json_each(?)))`)
+          .run(id, JSON.stringify(vocabulary.tags(content.tags)));
+      } else {
+        db.prepare(`DELETE FROM element_tags WHERE element_id=? AND tag_id NOT IN
+          (SELECT id FROM resolved_tags WHERE space_id=? AND normalized_name IN (SELECT value FROM json_each(?)))`)
+          .run(id, updateSpace, JSON.stringify(vocabulary.tags(content.tags, updateSpace)));
+      }
+      addTags(id, content.tags);
+      return get(id);
+    });
+  }
+
   return {
     get, vocabulary, findRelation, relateWithChange,
     enableLearning(id, snapshot, learning) {
@@ -363,10 +436,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
       ORDER BY CASE WHEN recency<=3 THEN recency WHEN uses>0 AND frequency<=4 THEN 3+frequency ELSE 7+recency END`)
         .all(since, spaceId);
       const ids = [...new Set([...pinnedIds, ...ranked.map(row => row.element_id)])];
-      if (!ids.length) return [];
-      return db.prepare(`${selectElement} JOIN json_each(?) ordered ON ordered.value=e.id
-        WHERE e.space_id=? AND e.deleted_at IS NULL AND e.kind IN (1,2)
-        ORDER BY ordered.key`).all(JSON.stringify(ids), spaceId).map(present);
+      return elementsById(spaceId, ids, true);
     },
     markers: createVideoMarkerRepository(db, { getElement: get, vocabulary, publicOnly }),
     addTag(id, name) { return transaction(() => { get(id); return addTag(id, name); }); },
@@ -396,6 +466,10 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
     },
     canvas: createCanvasRepository(db, { publicOnly }),
     spaces,
+    createLinkedNote: linkedNotes.save,
+    excerptSource: linkedNotes.source,
+    noteExport: publicOnly || !hasSpaces ? null : createNoteExportRepository(db, resolveSpaceId),
+    desk: publicOnly ? null : createDeskRepository(db, { transaction, resolveSpaceId, createText, elementsById }),
     resolveSpaceId,
     tags({ activeOnly = false, spaceId } = {}) {
       const sid = resolveSpaceId(spaceId);
@@ -424,23 +498,28 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
       }
     },
     findImageByHash, findVideoByHash,
-    setMaterial(ids, material) {
+    appendTags(ids, tags, spaceId) {
+      return transaction(() => appendElementTags(db, resolveSpaceId(spaceId), ids, tags));
+    },
+    setMaterial(ids, material, spaceId) {
       if (publicOnly) throw elementError("素材标记仅限本机修改", 403);
       return transaction(() => {
         const encoded = JSON.stringify(ids);
-        const eligible = db.prepare("SELECT count(*) AS n FROM elements WHERE id IN(SELECT value FROM json_each(?)) AND deleted_at IS NULL AND kind IN(1,2,5,6) AND local_only=0").get(encoded).n;
-        if (eligible !== ids.length) throw elementError("部分内容不存在、已移入回收站或不能设为素材", 409);
-        const result = db.prepare("UPDATE elements SET is_material=? WHERE id IN(SELECT value FROM json_each(?))").run(Number(material), encoded);
-        if (result.changes !== ids.length) throw elementError("内容已变化，请重试", 409);
+        const result = db.prepare(`UPDATE elements SET is_material=? WHERE id IN(SELECT value FROM json_each(?))
+          AND space_id=? AND deleted_at IS NULL AND kind IN(1,2,5,6) AND local_only=0`)
+          .run(Number(material), encoded, resolveSpaceId(spaceId));
+        if (result.changes !== ids.length) throw elementError("部分内容不在当前空间、已移入回收站或不能设为素材", 409);
         return { ids, material };
       });
     },
-    list({ q = "", kind = "", scope = "library", material, sort = "updated", tag = "", tags = tag ? [tag] : [], tagMatch = "any", page = 1, pageSize = 36, semanticIds = [], includeDescription = false, supportedKinds = [], stackSimilar = false, stackOf = null, throughPage = page, spaceId } = {}) {
+    list({ q = "", kind = "", scope = "library", material, untagged = false, sort = "updated", tag = "", tags = tag ? [tag] : [], tagMatch = "any", page = 1, pageSize = 36, semanticIds = [], includeDescription = false, supportedKinds = [], stackSimilar = false, stackOf = null, throughPage = page, spaceId } = {}) {
       validateElementSort(sort, kind);
       if (sort !== "updated" && publicOnly) throw elementError("使用统计仅限本机查看", 403);
       const clauses = [scope === "trash" ? "e.deleted_at IS NOT NULL" : "e.deleted_at IS NULL"];
       if (sort === "recentUsage") clauses.push("EXISTS (SELECT 1 FROM element_usage_events u WHERE u.element_id=e.id)");
       if (material !== undefined) clauses.push(material ? "e.is_material=1" : "e.is_material=0");
+      // Organize whole items independently of the tags on individual video markers.
+      if (untagged) clauses.push("NOT EXISTS (SELECT 1 FROM element_tags et WHERE et.element_id=e.id)");
       if (scope === "library" && !kind) clauses.push(hasAlbums ? "e.kind IN(1,2,5,6)" : "e.kind IN(1,2,5)");
       if (hasAlbums && scope === "library") clauses.push("e.id NOT IN (SELECT image_id FROM album_items)");
       if (publicOnly) clauses.push("e.local_only=0");
@@ -461,42 +540,14 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         clauses.push("e.kind IN(SELECT value FROM json_each(?))");
         values.push(JSON.stringify(supportedKinds.map((kind) => kinds[kind])));
       }
-      if (tagMatch === "all") {
-        for (const tag of tags) {
-          clauses.push(`EXISTS (SELECT 1 FROM ${hasMarkers && !supportedKinds.length ? "canonical_content_tag_usage" : "canonical_element_tags"} et JOIN tags t ON t.id = et.tag_id WHERE et.element_id = e.id AND t.normalized_name = ?)`);
-          values.push(vocabulary.tag(tag, sid)?.normalizedName ?? tag.toLowerCase());
-        }
-      } else if (tags.length) {
-        clauses.push(`EXISTS (SELECT 1 FROM ${hasMarkers && !supportedKinds.length ? "canonical_content_tag_usage" : "canonical_element_tags"} et JOIN tags t ON t.id = et.tag_id WHERE et.element_id = e.id AND t.normalized_name IN (SELECT value FROM json_each(?)))`);
-        values.push(JSON.stringify(tags.map((tag) => vocabulary.tag(tag, sid)?.normalizedName ?? tag.toLowerCase())));
-      }
-      let literal = "";
-      const literalValues = [];
-      if (q) {
-        literal = "(e.body LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM element_images image WHERE image.element_id = e.id AND image.original_name LIKE ? ESCAPE '\\')";
-        const search = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-        literalValues.push(search, search);
-        if (hasVideos) {
-          literal += " OR EXISTS (SELECT 1 FROM element_videos video WHERE video.element_id=e.id AND video.original_name LIKE ? ESCAPE '\\')";
-          literalValues.push(search);
-        }
-        literal += " OR EXISTS (SELECT 1 FROM canonical_element_tags et JOIN resolved_tags c ON c.canonical_id=et.tag_id JOIN tags t ON t.id=c.id WHERE et.element_id=e.id AND t.name LIKE ? ESCAPE '\\')";
-        literalValues.push(search);
-        if (hasMarkers && !supportedKinds.length) {
-          literal += " OR EXISTS(SELECT 1 FROM video_markers m WHERE m.video_id=e.id AND (m.body LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM video_marker_tags mt JOIN resolved_tags c ON c.id=mt.tag_id JOIN resolved_tags alias ON alias.canonical_id=c.canonical_id JOIN tags t ON t.id=alias.id WHERE mt.marker_id=m.id AND t.name LIKE ? ESCAPE '\\')))";
-          literalValues.push(search, search);
-        }
-        if (hasAlbums) {
-          literal += " OR (e.kind=6 AND EXISTS (SELECT 1 FROM album_meta am2 WHERE am2.element_id=e.id AND am2.title LIKE ? ESCAPE '\\'))";
-          literalValues.push(search);
-        }
-        if (includeDescription) {
-          literal += " OR (e.kind=2 AND EXISTS (SELECT 1 FROM semantic_documents d WHERE d.element_id=e.id AND d.description LIKE ? ESCAPE '\\'))";
-          literalValues.push(search);
-        }
-        literal += ")";
-        clauses.push(`(${literal} OR e.id IN (SELECT value FROM json_each(?)))`);
-        values.push(...literalValues, JSON.stringify(semanticIds));
+      const markers = hasMarkers && !supportedKinds.length;
+      if (tags.length) clauses.push(tagMatchClause(db, sid, tags, tagMatch, markers, values));
+      const ranked = Boolean(q && semanticIds.length);
+      const literal = q ? literalMatch(db, sid, q, { videos: hasVideos, markers, albums: hasAlbums, includeDescription }) : null;
+      if (literal) {
+        clauses.push(ranked ? `(${literal.sql} OR e.id IN (SELECT value FROM json_each(?)))` : literal.sql);
+        values.push(...literal.values);
+        if (ranked) values.push(JSON.stringify(semanticIds));
       }
       const where = clauses.join(" AND ");
       // Both recorded actions count as one use; sort the entire match set before pagination.
@@ -504,9 +555,12 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         usage: "(SELECT count(*) FROM element_usage_events u WHERE u.element_id=e.id) DESC, e.updated_at DESC, e.id DESC",
         recentUsage: "(SELECT max(u.occurred_at) FROM element_usage_events u WHERE u.element_id=e.id) DESC, e.id DESC",
       };
-      const order = usageOrder[sort] || `${q ? `CASE WHEN ${literal} THEN 0 ELSE 1 END,` : ""}
-        coalesce((SELECT CAST(key AS INTEGER) FROM json_each(?) WHERE value=e.id), 2147483647), e.updated_at DESC, e.id DESC`;
-      const orderValues = sort === "updated" ? [...literalValues, JSON.stringify(q ? semanticIds : [])] : [];
+      // Without semantic candidates the space/time index already has the exact page order.
+      const order = usageOrder[sort] || (ranked
+        ? `CASE WHEN ${literal.sql} THEN 0 ELSE 1 END,
+          coalesce((SELECT CAST(key AS INTEGER) FROM json_each(?) WHERE value=e.id), 2147483647), e.updated_at DESC, e.id DESC`
+        : "e.updated_at DESC, e.id DESC");
+      const orderValues = sort === "updated" && ranked ? [...literal.values, JSON.stringify(semanticIds)] : [];
       if (stacks?.size && !stackOf) {
         // Fetch only IDs/timestamps for the matching set; hydrate one page of covers.
         const cacheKey = JSON.stringify([where, values, order, orderValues]);
@@ -555,9 +609,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         .all(...values, ...(stackOf ? [] : orderValues), (lastPage - page + 1) * pageSize, (page - 1) * pageSize);
       return { elements: presentList(rows), pagination: pagination(total, lastPage, pageSize) };
     },
-    createText(content) {
-      return transaction(() => { const id = insert("text", content); addTags(id, content.tags); return get(id); });
-    },
+    createText,
     createRecord(kind, body, data) {
       if (kind !== "session") throw elementError("只有会话具有独立元素身份");
       return transaction(() => {
@@ -654,44 +706,20 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         return { element: { ...get(id), importStatus: sameName ? "same-name" : "created" }, keepFile: true };
       });
     },
-    update(id, content) {
+    update,
+    patch(id, payload, spaceId) {
       return transaction(() => {
-        // A changed text no longer supports an untouched AI similarity judgment.
-        // Detach its binding first so invalidation is not recorded as human rejection.
-        const stale = db.prepare(`SELECT DISTINCT b.relation_id AS id FROM organization_bindings b
-          JOIN canonical_element_relations r ON r.id=b.relation_id
-          JOIN elements a ON a.id=r.source_id JOIN elements z ON z.id=r.target_id
-          JOIN elements changed ON changed.id=?
-          WHERE b.modified=0 AND r.kind=1 AND r.name='相似' AND r.direction=0 AND a.kind=1 AND z.kind=1
-            AND (r.source_id=changed.id OR r.target_id=changed.id) AND changed.deleted_at IS NULL AND changed.body<>?`)
-          .all(id, content.body).map((row) => row.id);
-        if (stale.length) {
-          const ids = JSON.stringify(stale);
-          db.prepare("DELETE FROM organization_bindings WHERE relation_id IN(SELECT value FROM json_each(?))").run(ids);
-          db.prepare("DELETE FROM element_relations WHERE id IN(SELECT value FROM json_each(?))").run(ids);
-        }
-        const result = db.prepare("UPDATE elements SET body = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
-          .run(content.body, new Date().toISOString(), id);
-        if (!result.changes) throw elementError("内容不存在或已移入回收站", 404);
-        const updateSpace = elementSpaceId(id);
-        if (updateSpace == null) {
-          db.prepare(`DELETE FROM element_tags WHERE element_id=? AND tag_id NOT IN
-            (SELECT id FROM resolved_tags WHERE normalized_name IN (SELECT value FROM json_each(?)))`)
-            .run(id, JSON.stringify(vocabulary.tags(content.tags)));
-        } else {
-          db.prepare(`DELETE FROM element_tags WHERE element_id=? AND tag_id NOT IN
-            (SELECT id FROM resolved_tags WHERE space_id=? AND normalized_name IN (SELECT value FROM json_each(?)))`)
-            .run(id, updateSpace, JSON.stringify(vocabulary.tags(content.tags, updateSpace)));
-        }
-        addTags(id, content.tags);
-        return get(id);
+        const current = get(id);
+        if (spaceId != null && current.spaceId !== spaceId) throw elementError("当前空间中没有此内容", 404);
+        const content = editedContent(payload, current);
+        return content === current ? current : update(id, content, spaceId);
       });
     },
-    trash(id) {
+    trash(id, spaceId) {
       return transaction(() => {
+        const row = trashTarget(id, spaceId);
+        if (!row || row.deleted_at) throw elementError("内容不存在或已移入回收站", 404);
         const now = new Date().toISOString();
-        const row = db.prepare("SELECT kind FROM elements WHERE id=? AND deleted_at IS NULL").get(id);
-        if (!row) throw elementError("内容不存在或已移入回收站", 404);
         if (hasAlbums && row.kind === 6) {
           db.prepare(`UPDATE elements SET deleted_at=?, updated_at=? WHERE id IN(
             SELECT image_id FROM album_items WHERE album_id=?) AND deleted_at IS NULL`).run(now, now, id);
@@ -701,10 +729,10 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         return { ok: true };
       });
     },
-    restore(id) {
+    restore(id, spaceId) {
       return transaction(() => {
-        const row = db.prepare("SELECT kind FROM elements WHERE id=? AND deleted_at IS NOT NULL").get(id);
-        if (!row) throw elementError("回收站中没有此内容", 404);
+        const row = trashTarget(id, spaceId);
+        if (!row?.deleted_at) throw elementError("回收站中没有此内容", 404);
         const now = new Date().toISOString();
         if (hasAlbums && row.kind === 6) {
           db.prepare(`UPDATE elements SET deleted_at=NULL, updated_at=? WHERE id IN(
@@ -716,10 +744,13 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         return get(id);
       });
     },
-    trashIds() { return db.prepare("SELECT id FROM elements WHERE deleted_at IS NOT NULL ORDER BY id").all().map((row) => row.id); },
-    purge(id) {
+    trashIds(spaceId) {
+      return db.prepare(`SELECT e.id FROM elements e WHERE e.space_id=? AND e.deleted_at IS NOT NULL${visibility} ORDER BY e.id`)
+        .all(resolveSpaceId(spaceId)).map(row => row.id);
+    },
+    purge(id, spaceId) {
       return transaction(() => {
-        const row = db.prepare("SELECT deleted_at FROM elements WHERE id = ?").get(id);
+        const row = trashTarget(id, spaceId);
         if (!row) return null; // Retrying an already completed deletion is safe.
         if (!row.deleted_at) throw elementError("只能永久删除回收站中的内容", 409);
         const image = db.prepare("SELECT storage_key FROM element_images WHERE element_id = ?").get(id);
@@ -730,8 +761,7 @@ export function createElementRepository(db, { publicOnly = false } = {}) {
         db.prepare("DELETE FROM element_tags WHERE element_id = ?").run(id);
         let memberKeys = [];
         if (hasAlbums) {
-          const kind = db.prepare("SELECT kind FROM elements WHERE id=?").get(id)?.kind;
-          if (kind === 6) {
+          if (row.kind === 6) {
             const members = db.prepare(`SELECT e.id, e.deleted_at, i.storage_key FROM album_items ai
               JOIN elements e ON e.id=ai.image_id LEFT JOIN element_images i ON i.element_id=e.id
               WHERE ai.album_id=?`).all(id);

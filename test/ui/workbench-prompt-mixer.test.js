@@ -43,7 +43,7 @@ test('quick mixing reuses materials and original stories use the references, cre
       send({ id, result: replies[method] || {} });
       if (method === 'turn/start') {
         assert.equal(refining, Boolean(params.outputSchema.properties.rationale));
-        if (params.outputSchema.properties.rationale) assert.equal(params.model, params.input.length > 1 ? 'refiner-model' : 'gpt-6.2-sol');
+        if (params.outputSchema.properties.rationale) assert.equal(params.model, params.input.length > 1 ? 'gpt-6.3-astra' : 'gpt-6.2-sol');
         else assert.equal(params.model, 'default-model');
         if (!params.outputSchema.properties.rationale) assert.match(params.input[0].text, /暖色水彩/);
         let message;
@@ -219,11 +219,13 @@ test('quick mixing reuses materials and original stories use the references, cre
   assert.equal(await page.getByLabel('移除参考图', { exact: true }).count(), 2);
   await prompt.fill('只把图 2 的外套换成红色');
   await focus.selectOption({ label: '贴合参考图' });
-  await page.getByRole('combobox', { name: '优化模型' }).selectOption({ label: 'refiner-model' });
+  const models = page.getByRole('combobox', { name: '优化模型', exact: true });
+  await models.locator('optgroup[label="Codex"] option', { hasText: 'refiner-model' }).waitFor({ state: 'attached' });
+  await models.selectOption({ label: 'GPT-6.3-Astra' });
   await refine.click();
   await page.getByRole('button', { name: '查看优化建议' }).click();
   await review.getByText('保留衣褶明暗可以让新颜色贴合布料。').waitFor();
-  await review.getByText('本次优化模型 · refiner-model').waitFor();
+  await review.getByText('本次优化模型 · gpt-6.3-astra').waitFor();
   await review.getByRole('button', { name: '采用提示词' }).click();
   assert.equal(await prompt.inputValue(), '仅将图 2 的外套改为红色，沿用衣褶的明暗。');
   assert.equal(await page.getByLabel('移除参考图', { exact: true }).count(), 2);
@@ -233,6 +235,7 @@ test('quick mixing reuses materials and original stories use the references, cre
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.reload();
   await page.getByRole('button', { name: '新建生图对话' }).click();
+  assert.equal(await models.locator('option:checked').innerText(), 'GPT-6.3-Astra');
   await open.click();
   await dialog.getByLabel('创作预设').selectOption('霓虹电影剧照');
   assert.equal(await dialog.getByLabel('镜头焦段').inputValue(), 'street');
@@ -483,16 +486,17 @@ test('settings exposes the refiner default, applies saves live and can restore t
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await nav.getByRole('button', { name: /工作台与提示词/ }).click();
   assert.equal(await model.inputValue(), original.model);
+  assert.equal(await model.evaluate(input => Array.from(input.list.options).filter(option => option.value === 'gpt-6.3-astra').length), 1);
   await model.fill('draft-only');
   await close.click();
   await page.getByRole('button', { name: '放弃改动并关闭' }).click();
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).promptRefinerDefault, original);
   await picker.selectOption('settings');
-  await model.fill('saved-model');
+  await model.fill('gpt-6.3-astra');
   await save.click();
   await settings.getByText('所有改动已保存').waitFor();
   await close.click();
-  assert.equal(await picker.locator('option:checked').innerText(), '默认 · saved-model');
+  assert.equal(await picker.locator('option:checked').innerText(), '默认 · gpt-6.3-astra');
   await picker.selectOption({ label: 'fixture-model' });
   await picker.selectOption('settings');
   await settings.getByLabel('默认文字引擎').selectOption('');

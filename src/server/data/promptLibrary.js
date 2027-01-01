@@ -16,6 +16,11 @@ export function createPromptLibraryRepository(db) {
   const entry = row => row && { ...JSON.parse(row.data), id: row.id, kind: row.kind, createdAt: row.created_at };
   return {
     hasLegacy() { return Boolean(db.prepare('SELECT 1 FROM agent_prompt_library WHERE id=0').get()); },
+    savedFingerprints(values) {
+      const rows = db.prepare('SELECT fingerprint FROM agent_prompt_library WHERE fingerprint IN (SELECT value FROM json_each(?))')
+        .all(JSON.stringify(values));
+      return new Set(rows.map(row => row.fingerprint));
+    },
     add(kind, data, group, { fingerprint = null, legacy = false, time = Date.now() } = {}) {
       db.prepare(`INSERT INTO agent_prompt_library(id,kind,group_key,fingerprint,created_at,data)
         VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`).run(legacy ? 0 : null, kind, group, fingerprint, time, JSON.stringify(data));

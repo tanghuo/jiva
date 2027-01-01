@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink } from "node:
 import { createServer as httpServer, request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { crc32 } from "node:zlib";
+import { unzip } from "../helpers/zip.js";
 import { createServer, fetch } from "../helpers/authenticatedServer.js";
 import { createTemporaryShares } from "../../src/server/application/temporaryShares.js";
 
@@ -22,27 +22,6 @@ async function fixture(t) {
     method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { dir, app, request };
-}
-
-// Read central directory records and verify each local record's bytes and CRC.
-function unzip(buffer) {
-  const end = buffer.length - 22;
-  assert.equal(buffer.readUInt32LE(end), 0x06054b50);
-  const result = new Map();
-  let pos = buffer.readUInt32LE(end + 16);
-  for (let n = 0; n < buffer.readUInt16LE(end + 10); n++) {
-    assert.equal(buffer.readUInt32LE(pos), 0x02014b50);
-    const size = buffer.readUInt32LE(pos + 24), start = buffer.readUInt32LE(pos + 42);
-    const nameLength = buffer.readUInt16LE(pos + 28);
-    const name = buffer.subarray(pos + 46, pos + 46 + nameLength).toString();
-    assert.equal(buffer.readUInt32LE(start), 0x04034b50);
-    const dataStart = start + 30 + buffer.readUInt16LE(start + 26);
-    const bytes = buffer.subarray(dataStart, dataStart + size);
-    assert.equal(crc32(bytes), buffer.readUInt32LE(pos + 16));
-    result.set(name, bytes.toString());
-    pos += 46 + nameLength;
-  }
-  return result;
 }
 
 test("temporary file shares snapshot bytes, cancel, preserve originals, and clear on restart", async (t) => {

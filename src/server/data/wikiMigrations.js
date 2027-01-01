@@ -1,3 +1,5 @@
+import { migrateLinkedNotes } from "./linkedNoteMigration.js";
+import { migrateDesk } from "./deskMigration.js";
 import { migrateQuota } from './quotaMigration.js';
 import { migrateElementCapabilities } from './elementCapabilityMigration.js';
 import { migrateSpaces } from './spaceMigration.js';
@@ -232,6 +234,8 @@ export const wikiMigrations = [
   { versions: [55], run: migrateAgentSessionUnread },
   { versions: [56], run: migratePromptLibrary },
   { versions: [57], run: migrateAgentImageRedraws },
+  { versions: [58], run: migrateDesk },
+  { versions: [59], run: migrateLinkedNotes },
 ];
 const knownVersions = new Set(wikiMigrations.flatMap((step) => step.versions));
 export const latestWikiVersion = Math.max(...knownVersions);

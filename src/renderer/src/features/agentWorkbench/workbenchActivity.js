@@ -18,7 +18,7 @@ export function commandState(value) {
 export function imageTurnStatus(turn, events, tools) {
   if (turn.data?.imageTaskId) {
     const task = events.findLast(event => event.type === 'task.updated' && event.data.id === turn.data.imageTaskId)?.data;
-    const engine = { 'codex-direct': '直连接口', 'grok-build': 'Grok Build', 'comfyui-qwen': 'ComfyUI' }[task?.executor?.id] || '生图服务';
+    const engine = { 'codex-direct': '直连接口', 'grok-build': 'Grok Build', 'antigravity-image': 'Gemini', 'comfyui-qwen': 'ComfyUI' }[task?.executor?.id] || '生图服务';
     return task?.data.progress || (task?.state === 'running' ? `${engine}正在处理图片` : `正在等待${engine}`);
   }
   const images = tools.filter(item => item.data.kind === 'imageGeneration');

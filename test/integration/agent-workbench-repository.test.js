@@ -6,6 +6,35 @@ import path from 'node:path';
 import { initDb } from '../../src/server/data/sqlite.js';
 import { createAgentWorkbenchRepository } from '../../src/server/data/agentWorkbenchRepository.js';
 
+test('pins outlive the recent limit and archiving leaves running image turns and search intact', t => {
+  const db = initDb(':memory:'); t.after(() => db.close());
+  const repo = createAgentWorkbenchRepository(db);
+  const workspace = repo.createWorkspace({ kind: 'scratch', path: '.', userPath: '.', identity: 'fixture' });
+  const create = (data, purpose = 'interactive') => repo.createSession({ workspaceId: workspace.id, engine: 'grok-build', policy: {}, purpose, data });
+  const image = create({ title: '测试图片', imageConversation: true });
+  const turn = repo.startTurn(repo.queueTurn(image.id, 'one', { text: '图像测试' }).id);
+  const before = repo.session(image.id);
+  repo.setSessionPlacement(image.id, 'pinned');
+  for (let i = 0; i < 201; i++) create({ title: '聊天' });
+  assert.equal(repo.list().at(-1).id, image.id);
+  repo.setSessionPlacement(image.id, 'archived');
+  assert.equal(repo.list().length, 200);
+  assert.ok(!repo.list().some(row => row.id === image.id));
+  assert.deepEqual(repo.archivedSessions().map(row => row.id), [image.id]);
+  assert.equal(repo.searchSessions('图像测试', Number.MAX_SAFE_INTEGER).results[0].id, image.id);
+  const archived = repo.session(image.id);
+  assert.deepEqual(archived, { ...before, data: { ...before.data, archived: true } });
+  repo.finish(turn.id, 'completed');
+  assert.equal(repo.archivedSessions().length, 1);
+  repo.setSessionPlacement(image.id, 'recent');
+  const { restoredAt, ...data } = repo.session(image.id).data;
+  assert.ok(restoredAt >= before.createdAt);
+  assert.deepEqual(data, before.data);
+  assert.equal(repo.list().at(-1).id, image.id);
+  assert.equal(repo.archivedSessions().length, 0);
+  assert.throws(() => repo.setSessionPlacement(create({}, 'workflow').id, 'archived'), /不存在/);
+});
+
 test('unread results survive restart, coalesce per session and resist stale reads', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'jiva-unread-'));
   const file = path.join(dir, 'library.sqlite3');

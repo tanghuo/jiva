@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { embeddingChunks, imageDescriptionOutput } from "../../shared/domain/embedding.js";
 import { background } from "./background.js";
 import { elementError } from "../../shared/domain/elements.js";
@@ -26,6 +27,13 @@ export function createSemanticService({ repo, wiki, recordUsage }) {
   const descriptionRuns = new Map();
   const descriptionTasks = new Set();
   const searches = new Set();
+  // One short-lived query vector for subsequent library pages. Never cache results,
+  // source documents or query text. A new search (page 1) always contacts the provider.
+  let lastQuery, expiry;
+  function clearQuery() {
+    clearTimeout(expiry);
+    lastQuery = null;
+  }
   function status() {
     return { enabled: Boolean(config?.embedding.enabled), available: repo.available(), providerReady, diagnostic,
       activeElementId, ...repo.status() };
@@ -88,7 +96,7 @@ export function createSemanticService({ repo, wiki, recordUsage }) {
     await running;
   }
   async function stop() {
-    clearInterval(timer); controller?.abort();
+    clearInterval(timer); clearQuery(); controller?.abort();
     await Promise.allSettled([running, probePromise, ...searches, ...descriptionTasks]);
   }
   function imageDocument(id) {
@@ -108,7 +116,7 @@ export function createSemanticService({ repo, wiki, recordUsage }) {
     if (!Number.isSafeInteger(payload?.revision) || payload.revision < 1) throw elementError("请先读取图片说明再操作");
     if (imageDocument(id).revision !== payload.revision) throw elementError("图片说明或搜索数据已更新，请刷新后重试", 409);
   }
-  async function search({ elementId = null, query = "", minScore = -1, signal: callerSignal } = {}) {
+  async function search({ elementId = null, query = "", minScore = -1, signal: callerSignal, libraryPage, spaceId } = {}) {
     if (!config?.embedding.enabled || closed) return { matches: [], reason: "语义检索未启用" };
     if (!repo.available()) return { matches: [], reason: "SQLite 向量扩展不可用" };
     const currentConfig = config.embedding, currentSpace = spaceKey,
@@ -116,7 +124,11 @@ export function createSemanticService({ repo, wiki, recordUsage }) {
     const source = elementId ? repo.document(elementId) : null;
     if (elementId && !source) throw elementError("检索内容不存在", 404);
     try {
-      let vectors = query ? [] : elementId ? repo.vectors(elementId, currentSpace) : [];
+      signal.throwIfAborted();
+      const key = libraryPage && !elementId && query ? createHash("sha256").update(query).digest("hex") : null;
+      if (key && libraryPage === 1) clearQuery();
+      const cached = key && libraryPage > 1 && lastQuery?.key === key && lastQuery.spaceId === spaceId;
+      let vectors = cached ? lastQuery.vectors : !query && elementId ? repo.vectors(elementId, currentSpace) : [];
       if (!vectors.length) {
         const text = query || (source?.kind === 1 ? source.body : source?.description);
         if (!text?.trim()) return { matches: [], reason: "图片描述尚未生成" };
@@ -125,6 +137,12 @@ export function createSemanticService({ repo, wiki, recordUsage }) {
       signal.throwIfAborted();
       if (generation !== currentGeneration) return { matches: [], reason: "语义检索配置已更新" };
       if (elementId && repo.document(elementId)?.revision !== source.revision) throw elementError("检索期间内容已改变", 409);
+      if (key && !cached) {
+        clearQuery();
+        lastQuery = { key, spaceId, vectors };
+        expiry = setTimeout(clearQuery, 60000);
+        expiry.unref();
+      }
       const merged = new Map();
       for (const vector of vectors) {
         for (const hit of await (repo.searchAsync ? repo.searchAsync(vector, currentSpace, elementId, currentConfig.topK) : repo.search(vector, currentSpace, elementId, currentConfig.topK))) {
@@ -203,6 +221,7 @@ export function createSemanticService({ repo, wiki, recordUsage }) {
     rebuild(mode) {
       if (!config?.embedding.enabled || closed) throw elementError("请先保存并启用语义检索配置");
       if (!["missing", "retry", "all"].includes(mode)) throw elementError("索引操作须为 missing、retry 或 all");
+      clearQuery();
       const count = repo.reset(mode); background(tick(), "semantic index"); return { count, ...status() };
     },
     async close() { closed = true; generation++; await stop(); },

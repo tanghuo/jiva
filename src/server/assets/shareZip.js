@@ -1,6 +1,12 @@
 import { createReadStream } from "node:fs";
 import { crc32 } from "node:zlib";
 
+// In-memory note exports can announce an exact response length so clients
+// also detect a connection that closes between the last entry and the directory.
+export function memoryZipSize(entries) {
+  return entries.reduce((size, entry) => size + 30 + 16 + 46 + 2 * Buffer.byteLength(entry.name) + entry.bytes.byteLength, 22);
+}
+
 // ZIP STORE with data descriptors: bounded memory, UTF-8 names, no compression.
 // ZIP64 is deliberately excluded; reject rather than produce a corrupt archive.
 export async function* shareZip(entries, signal) {
@@ -20,7 +26,8 @@ export async function* shareZip(entries, signal) {
     yield header; yield name; offset += header.length + name.length;
     let crc = 0, size = 0;
     if (!entry.directory) {
-      for await (const chunk of createReadStream(entry.path, { signal })) {
+      const source = entry.bytes instanceof Uint8Array ? [entry.bytes] : createReadStream(entry.path, { signal });
+      for await (const chunk of source) {
         crc = crc32(chunk, crc); size += chunk.length; offset += chunk.length;
         if (size >= 0xffffffff || offset >= 0xffffffff) throw new Error("目录打包暂时仅支持小于 4 GiB 的 ZIP");
         yield chunk;

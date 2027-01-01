@@ -5,7 +5,7 @@ import { Button } from '../../ui/Button.jsx';
 import { mixerChoices } from '../../../../shared/domain/agentWorkbench/promptMixer.js';
 import { visualChoices } from '../../../../shared/domain/agentWorkbench/illustrationPresets.js';
 
-const kinds = { '': '全部', pool: '素材批次', story: '原创故事', quick: '已存拼接' };
+const kinds = { '': '全部', pool: '素材批次', story: '原创故事', quick: '已存提示词' };
 
 export default function WorkbenchPromptLibrary({ onClose, onRestore }) {
   const [kind, setKind] = useState(''), [query, setQuery] = useState(''), [pages, setPages] = useState([]);
@@ -31,7 +31,9 @@ export default function WorkbenchPromptLibrary({ onClose, onRestore }) {
     {error ? <div role="alert">{error} <Button size="sm" onClick={() => setRetry(retry + 1)}>重试</Button></div> : !page ? <p role="status">正在读取素材…</p> :
       page.items.length === 0 ? <p>{query || kind ? '没有找到匹配的素材。' : '这里会自动收录 Agent 生成的每批素材和原创故事。快速拼接的结果可以手动存入。'}</p> :
       page.items.map(item => <article className="prompt-library-item" key={item.id}>
-        <small>{kinds[item.kind]} · {new Date(item.createdAt).toLocaleDateString()} · {mixerChoices.genre.items[item.choices.genre]} · {visualChoices.style.items[item.choices.style][0]}</small>
+        <small>{item.source === 'reverse' ? '参考图反推' : kinds[item.kind]} · {new Date(item.createdAt).toLocaleDateString()}
+          {item.source === 'reverse' ? (item.referenceCount ? ` · ${item.referenceCount} 张角色图` : ' · 仅目标图')
+            : ` · ${mixerChoices.genre.items[item.choices.genre]} · ${visualChoices.style.items[item.choices.style][0]}`}</small>
         <strong>{item.title || (item.kind === 'pool' ? item.moments[0] : item.prompt.slice(0, 60))}</strong>
         {item.kind === 'pool' ? <details><summary>{item.moments.length} 个情境 · {item.cameras.length} 个镜头</summary>
           <div className="prompt-mixer-list">{[['情境', item.moments], ['镜头', item.cameras]].map(([label, list]) =>

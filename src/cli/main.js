@@ -80,9 +80,11 @@ function ids(value) {
 }
 
 async function prepare(command, options, positional) {
+  if (options.untagged && options.tag) usage("Use only one of --untagged and --tag");
   const prepared = { method: command.method || "GET" };
   let payload;
   switch (command.action) {
+    case "addTags": payload = { ids: ids(options.ids), tags: options.tag }; break;
     case "videoAnalysis": payload = { restart: Boolean(options.restart) }; break;
     case "organizationEnqueue": payload = { elementId: Number(positional.id) }; break;
     case "content": {
@@ -95,6 +97,9 @@ async function prepare(command, options, positional) {
         if (options.body !== undefined) payload.body = options.body;
         if (options["body-file"] !== undefined) payload.body = await readText(options["body-file"]);
         if (options.tag !== undefined) payload.tags = options.tag;
+      }
+      if (options["space-id"] !== undefined && payload.spaceId !== undefined && options["space-id"] !== payload.spaceId) {
+        usage("The JSON spaceId must match --space-id");
       }
       if (!Object.keys(payload).length) usage("Supply text or tags to write");
       break;
@@ -154,11 +159,11 @@ async function saveDownload(body, output) {
 
 function routeFor(command, options, positional) {
   const route = (command.route || "").replace(":id", positional.id);
-  if (command.method !== "GET") return route;
   const query = new URLSearchParams();
-  const names = { "page-size": "pageSize", "group-ids": "groupIds", "element-id": "elementId", "video-id": "videoId", "frame-id": "frameId" };
+  const names = { "space-id": "spaceId", "page-size": "pageSize", "group-ids": "groupIds", "element-id": "elementId", "video-id": "videoId", "frame-id": "frameId" };
   for (const key of Object.keys(command.options || {})) {
-    if (options[key] !== undefined && key !== "output") query.set(names[key] || key, options[key]);
+    if (command.method !== "GET" && key !== "space-id") continue;
+    if (options[key] !== undefined && key !== "output") query.set(names[key] || key, key === "untagged" ? "1" : options[key]);
   }
   return `${route}${query.size ? `?${query}` : ""}`;
 }

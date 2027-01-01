@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from 'node:child_process';
 import { build, Platform, Arch } from "electron-builder";
 import { getLoadablePath } from "sqlite-vec";
@@ -21,3 +22,12 @@ await build({
     ...(directoryOnly ? { win: { signAndEditExecutable: false } } : {}),
   },
 });
+
+// Launchers refer to the sibling win-unpacked directory and are not part of
+// the single-file portable build. Keep Windows line endings on LF checkouts.
+if (directoryOnly) {
+  for (const name of ["Try-Jiva.cmd", "Backup-Jiva.cmd"]) {
+    const text = await readFile(path.join(import.meta.dirname, "windows", name), "ascii");
+    await writeFile(path.join(import.meta.dirname, "../release", name), text.replace(/\r?\n/g, "\r\n"), "ascii");
+  }
+}

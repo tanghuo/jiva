@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, CheckCircle2, X, Trash2, Search, Plus, Upload, BookOpen, Images, RotateCcw, ListChecks, LayoutGrid, PanelsTopLeft, MessageCircle, NotebookPen } from "lucide-react";
+import { CheckCircle2, X, Trash2, Download, Search, Plus, Upload, Images, ListChecks, MessageCircle, NotebookPen } from "lucide-react";
 import { apiUrl, request } from "./api.js";
 import useWikiResource from "./useWikiResource.js";
 import MediaStackCard from "./MediaStackCard.jsx";
 import MediaStackDialog from "./MediaStackDialog.jsx";
 import TagFilter from "./TagFilter.jsx";
+import LibraryBatchBar from "./LibraryBatchBar.jsx";
 import Landscape from "./ui/Landscape.jsx";
-import { elementLabel, maxElementBody } from "../../shared/domain/elements.js";
+import { elementLabel, maxElementBody, maxElementBatch } from "../../shared/domain/elements.js";
 import ElementDetail from "./ElementDetail.jsx";
 import ElementEditor from "./ElementEditor.jsx";
 import useWikiList from "./useWikiList.js";
@@ -22,37 +23,39 @@ import { MoveToSpaceDialog } from "./SpaceSwitcher.jsx";
 import WikiSidebar, { contentSections, wikiSections as tabs } from "./WikiSidebar.jsx";
 import CanvasBoundary from "./CanvasBoundary.jsx";
 import WikiContextMenu from "./WikiContextMenu.jsx";
-import { isEditableTarget, modKey, overlayOpen } from "./shortcuts.js";
+import { isEditableTarget, overlayOpen } from "./shortcuts.js";
 import { appendMediaDrafts, clipboardMedia, isContentFile, savedContentStatus, textDraft } from "./contentDrafts.js";
 import Select from "./Select.jsx";
 import { torrentFiles, openMagnetImport, clipboardMagnet } from './magnetImportInput.js';
-import ViewMenu from "./ViewMenu.jsx";
+import LibraryViewControls, { useLibraryView } from "./LibraryViewControls.jsx";
+import LibrarySearch, { useLocalSearch } from "./LibrarySearch.jsx";
+import LibraryFilters from "./features/desk/FilterEditor.jsx";
+import useLibraryShortcuts from "./features/desk/useLibraryShortcuts.js";
+import { libraryFilter } from "../../shared/domain/libraryFilters.js";
 
+const NoteExportDialog = lazy(() => import("./NoteExportDialog.jsx"));
+const ReadingList = lazy(() => import("./ReadingList.jsx"));
 const WikiCanvas = lazy(() => import("./WikiCanvas.jsx"));
-export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavigation, initialTab = "all", tabRequest, onTabChange, onAddReference, onAskAgent, onStartImage, openRequest, externalRevision = 0, onChanged, searchRequest, spaceProps = {}, spaceSwitching = false }) {
+export default function WikiApp({ onBusyChange, readOnly = false, local = false, workspaceNavigation, initialTab = "all", tabRequest, onTabHandled, onTabChange, onAddReference, onAskAgent, onStartImage, openRequest, externalRevision = 0, onChanged, searchRequest, spaceProps = {}, spaceSwitching = false }) {
   const [tab, setTab] = useState(initialTab);
-  const [view, setView] = useState(() => { try { return localStorage.getItem("wikiContentView") === "grid" ? "grid" : "masonry"; } catch { return "masonry"; } });
-  const [stackSimilar, setStackSimilar] = useState(() => { try { return localStorage.getItem("wikiStackSimilar") === "true"; } catch { return false; } });
+  const [noteExport, setNoteExport] = useState(null);
+  const settings = useLibraryView(spaceProps.currentSpace?.id);
+  const [localOnly, setLocalOnly] = useLocalSearch();
+  const localSearch = local && !readOnly && tab !== "trash" && localOnly;
+  const { view, stackSimilar, materialOnly, setMaterialOnly, textSort, cardWidth } = settings;
   const [mediaStackId, setMediaStackId] = useState(null);
   const [albumViewId, setAlbumViewId] = useState(null);
   const albumReadingStates = useRef(new Map());
+  const readingPositions = useRef(new Map());
   const tabContexts = useRef(new Map());
   const restoringTab = useRef(false);
   const [albumImport, setAlbumImport] = useState(null);
   const [referenceImportOpen, setReferenceImportOpen] = useState(false);
   const albumFolderInput = useRef(null);
-  const [cardWidth, setCardWidth] = useState(() => {
-    try {
-      const width = Number(localStorage.getItem("wikiMasonryCardWidth"));
-      return Number.isFinite(width) && width >= 200 && width <= 560 && width % 20 === 0 ? width : 320;
-    } catch { return 320; }
-  });
   const [q, setQ] = useState("");
-  const [materialOnly, setMaterialOnly] = useState(() => { try { return localStorage.getItem("wikiMaterialOnly") === "true"; } catch { return false; } });
-  const [textSort, setTextSort] = useState(() => { try { return localStorage.getItem("wikiTextSort") === "usage" ? "usage" : "updated"; } catch { return "updated"; } });
-  useEffect(() => { try { localStorage.setItem("wikiTextSort", textSort); } catch { /* Sorting remains available without storage. */ } }, [textSort]);
   const [tags, setTags] = useState([]);
   const [tagMatch, setTagMatch] = useState("any");
+  const [untagged, setUntagged] = useState(false);
   const [revision, setRevision] = useState(0);
   const [stack, setStack] = useState([]);
   const [backMenu, setBackMenu] = useState(null);
@@ -85,27 +88,34 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
   const lastOpenRequest = useRef(null);
   const lastTabRequest = useRef(null);
   const resourceRevision = revision + externalRevision;
+  const spaceId = local && !readOnly ? spaceProps.currentSpace?.id : null;
+  const shortcuts = useLibraryShortcuts(spaceId, resourceRevision, setPurgeNotice, setError);
+  const fromDesk = useRef(false);
   useEffect(() => {
     if (readOnly) return;
     const refreshUsage = () => setRevision((value) => value + 1);
     window.addEventListener("element-usage-recorded", refreshUsage);
     return () => window.removeEventListener("element-usage-recorded", refreshUsage);
   }, [readOnly]);
-  const query = new URLSearchParams({ q, kind: ["text", "image", "video", "album"].includes(tab) ? tab : "", scope: tab === "trash" ? "trash" : "library" });
-  if (tab === "text" && !readOnly) query.set("sort", textSort);
+  const searchTerm = q.trim();
+  const query = new URLSearchParams({ q: searchTerm, kind: ["text", "image", "video", "album"].includes(tab) ? tab : "", scope: tab === "trash" ? "trash" : "library" });
+  if (tab === "text" && local) query.set("sort", textSort);
+  if (untagged) query.set("untagged", "1");
   if (materialOnly && tab !== "trash") query.set("material", "1");
   tags.forEach((tag) => query.append("tag", tag));
   if (tags.length > 1) query.set("tagMatch", tagMatch);
   const stacking = stackSimilar && !managing && ["all", "text", "image", "video"].includes(tab);
   if (stacking) query.set("stackSimilar", "1");
-  if (!readOnly && tab !== "trash") query.set("semantic", "1");
+  if (!readOnly && tab !== "trash") query.set("semantic", localSearch ? "local" : "1");
   const listPath = tab === "canvas" || albumViewId ? null : `/api/elements?${query}`;
   const savedTab = tabContexts.current.get(tab);
   const savedList = savedTab?.listPath === listPath ? savedTab : null;
   const savedBlockSizes = savedList?.blockSizes;
   const blockSizes = useMemo(() => savedBlockSizes ?? new Map(), [tab, listPath, savedBlockSizes]);
+  const reading = view === "reader" && tab !== "trash" && tab !== "canvas" && !managing;
+  const readingPage = useMemo(() => reading ? readingPositions.current.get(listPath)?.page : undefined, [reading, listPath]);
   const list = useWikiList(listPath, resourceRevision, q.trim() ? 350 : 0,
-    !stack.length && Boolean(listPath) && !busy && !creation, savedList?.page);
+    !reading && !stack.length && Boolean(listPath) && !busy && !creation, readingPage ?? savedList?.page);
   const hasCollapsedMembers = stacking && list.data?.totalElements > list.data?.pagination.total;
   useLayoutEffect(() => {
     if (!restoringTab.current) return;
@@ -117,7 +127,7 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
   }, [tab, listPath, list.data, savedList, stack.length]);
   const availableTags = useWikiResource("/api/tags", resourceRevision);
   const browsingElements = list.data?.elements.length ? list.data.elements : list.data?.possible || [];
-  const browsingIndex = stack.length === 1 && tab !== "canvas" ? browsingElements.findIndex((element) => element.id === stack[0].id) : -1;
+  const browsingIndex = stack.length === 1 && !stack[0].deskItem && tab !== "canvas" ? browsingElements.findIndex((element) => element.id === stack[0].id) : -1;
   const atLoadedEnd = browsingIndex >= 0 && browsingIndex === browsingElements.length - 1 && list.hasMore;
   useEffect(() => {
     if (atLoadedEnd && !list.loading && !list.error) void list.loadMore();
@@ -128,6 +138,11 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
   }, [stack, resourceRevision]);
   async function navigateDetail(id) {
     if (!id || busy || detailBusy || creationBusy || canvasBusy || navigationRequest.current) return;
+    if (browsingElements.some(item => item.id === id && item.kind === "album")) {
+      setStack([]); setAlbumViewId(id); setBackMenu(null);
+      window.scrollTo(0, 0);
+      return;
+    }
     const controller = new AbortController();
     navigationRequest.current = controller;
     setBackMenu(null); setDetailNavigation({ id, loading: true, error: "" });
@@ -166,22 +181,35 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
   }, [availableTags.data]);
   function refresh() { setRevision((n) => n + 1); onChanged?.(); }
   useEffect(() => { onTabChange?.(tab); }, [tab, onTabChange]);
-  useEffect(() => {
-    if (!tabRequest || lastTabRequest.current === tabRequest) return;
+  useLayoutEffect(() => {
+    if (lastTabRequest.current === tabRequest) return;
     lastTabRequest.current = tabRequest;
+    if (!tabRequest) return;
+    if (tabRequest.filter) {
+      onTabHandled(null);
+      applyFilter(tabRequest.filter, tabRequest.entry, tabRequest.scroll);
+      return;
+    }
+    if (fromDesk.current && !history.state?.jivaDeskItem) {
+      fromDesk.current = false;
+      setStack([]); setAlbumViewId(null); savedScroll.current = [];
+    }
     // Returning to the current category keeps the user's search and detail context.
     if (tabRequest.key !== tab) restoreTab(tabRequest.key, tabRequest.scroll);
-    const input = tabRequest.firstContent;
+    const input = tabRequest.contentDraft;
     if (input) {
+      // Consume file handles once, including when switching spaces remounts this page.
+      onTabHandled(null);
+      finishManaging();
       setStack([]); setAlbumViewId(null);
       if (input.directories?.length) void importFolderTransfer({ items: input.directories.map(entry => ({ webkitGetAsEntry: () => entry })) });
       else if (input.files?.length) selectFiles(input.files);
       else if (input.text?.trim()) {
         if (input.text.length > maxElementBody) setError(`文字最多 ${maxElementBody} 字，请分段添加。`);
-        else setCreation({ entries: [{ ...textDraft(), body: input.text, preview: true }], tags: { tags: [], draft: '' } });
+        else setCreation({ entries: [{ ...textDraft(), body: input.text, preview: input.preview ?? true }], tags: { tags: [], draft: '' } });
       } else addContent();
     }
-  }, [tabRequest]);
+  }, [tabRequest, onTabHandled]);
   useEffect(() => {
     if (!openRequest || lastOpenRequest.current === openRequest) return;
     lastOpenRequest.current = openRequest; open(openRequest.id, openRequest.contextId);
@@ -190,6 +218,7 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
   useEffect(() => {
     if (!searchRequest || lastSearchRequest.current === searchRequest) return;
     lastSearchRequest.current = searchRequest;
+    fromDesk.current = false;
     if ((stack.length || albumViewId) && !busy && !detailBusy) {
       setBackMenu(null); setStack([]); setAlbumViewId(null); savedScroll.current = []; window.scrollTo(0, 0);
     }
@@ -206,8 +235,14 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
     function keydown(event) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const state = keyboardState.current;
-      if (!state.stack.length || state.busy || state.backMenu || state.editing || state.creation || overlayOpen() || isEditableTarget(event.target)) return;
+      if (state.busy || state.backMenu || state.editing || state.creation || overlayOpen() || isEditableTarget(event.target)) return;
       if (event.target.closest?.(".chat-panel, .reference-tray")) return;
+      if (!state.stack.length) {
+        if (!readOnly && !albumViewId && !managing && tab !== "trash" && tab !== "canvas" && event.key.toLowerCase() === "n" && !event.repeat) {
+          event.preventDefault(); addContent();
+        }
+        return;
+      }
       if (event.key === "Escape") { event.preventDefault(); back(); return; }
       if (state.stack.length === 1 && state.browsingIndex >= 0 && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         const next = state.browsingElements[state.browsingIndex + (event.key === "ArrowLeft" ? -1 : 1)];
@@ -238,23 +273,20 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
     void poll(); const timer = setInterval(poll, 3000);
     return () => { controller.abort(); clearInterval(timer); };
   }, [readOnly, onChanged]);
-  useEffect(() => { try { localStorage.setItem("wikiContentView", view); } catch { /* Browsing still works when preferences cannot be saved. */ } }, [view]);
-  useEffect(() => { try { localStorage.setItem("wikiStackSimilar", String(stackSimilar)); } catch { /* Keep browsing if preferences cannot be saved. */ } }, [stackSimilar]);
-  useEffect(() => { try { localStorage.setItem("wikiMaterialOnly", String(materialOnly)); } catch { /* Keep browsing if preferences cannot be saved. */ } }, [materialOnly]);
-  useEffect(() => { try { localStorage.setItem("wikiMasonryCardWidth", String(cardWidth)); } catch { /* Browsing still works when preferences cannot be saved. */ } }, [cardWidth]);
   useEffect(() => { onBusyChange(busy || detailBusy || creationBusy || canvasBusy); }, [busy, detailBusy, creationBusy, canvasBusy, onBusyChange]);
-  const selectionFilter = `${tab}:${q}:${JSON.stringify(tags)}:${tags.length > 1 ? tagMatch : "any"}:${stacking}:${materialOnly}`;
-  const previousSelectionFilter = useRef(selectionFilter);
-  useEffect(() => {
-    if (previousSelectionFilter.current === selectionFilter) return;
-    previousSelectionFilter.current = selectionFilter; setSelected(new Set());
-  }, [selectionFilter]);
+  const previousSelectionFilter = useRef(listPath);
+  useLayoutEffect(() => {
+    if (previousSelectionFilter.current === listPath) return;
+    previousSelectionFilter.current = listPath;
+    setSelected(new Set());
+  }, [listPath]);
   useEffect(() => {
     if (!purgeNotice) return;
     const timer = setTimeout(() => setPurgeNotice(""), 5000);
     return () => clearTimeout(timer);
   }, [purgeNotice]);
-  useEffect(() => {
+  // Accept a paste as soon as the first frame of the library is visible.
+  useLayoutEffect(() => {
     let cancelled = false, reading = false, pasteVersion = 0;
     let shortcutTimer;
     const blocked = () => readOnly || writeLock.current || busy || detailBusy || canvasBusy || creationBusy || (document.querySelector("dialog[open]") && !creation);
@@ -364,49 +396,90 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
     setSelected((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   }
 
+  function listedElement(id) {
+    return list.data?.elements.find(item => item.id === id) || list.data?.possible?.find(item => item.id === id);
+  }
+  function locateExcerpt(element, location) {
+    if (!stack.length) {
+      fromDesk.current = false;
+      listOpener.current = document.activeElement;
+    }
+    setError(""); setBackMenu(null);
+    showDetail({ id: element.id, anchor: { ...location, body: element.body }, prepared: { element, revision: resourceRevision } });
+  }
   async function open(id, contextId, markerId, videoPosition) {
-    if (!stack.length && !albumViewId) listOpener.current = document.activeElement?.closest(".wiki-card-open");
+    if (!stack.length && !albumViewId) {
+      fromDesk.current = false;
+      listOpener.current = document.activeElement?.closest(".wiki-card-open, .reading-row");
+    }
     setBackMenu(null);
     finishManaging();
     setPurgeNotice(""); setError("");
-    // Albums use a dedicated page, not ElementDetail.
+    // Albums have their own page. Reuse a detail fetched for an external link.
+    const listed = listedElement(id);
     try {
-      const peek = (list.data?.elements || []).find((element) => element.id === id)
-        || (list.data?.possible || []).find((element) => element.id === id);
-      if (peek?.kind === "album") {
+      const element = listed || await request(`/api/elements/${id}`);
+      if (element.kind === "album") {
         savedScroll.current.push(window.scrollY);
         setStack([]);
         setAlbumViewId(id);
         window.scrollTo(0, 0);
         return;
       }
-      if (!peek) {
-        const element = await request(`/api/elements/${id}`);
-        if (element.kind === "album") {
-          savedScroll.current.push(window.scrollY);
-          setStack([]);
-          setAlbumViewId(id);
-          window.scrollTo(0, 0);
-          return;
-        }
-      }
-    } catch (failure) { setError(failure.message); return; }
+      showDetail({ id, contextId, markerId, videoPosition,
+        prepared: listed ? undefined : { element, revision: resourceRevision } });
+    } catch (failure) { setError(failure.message); }
+  }
+  function showDetail(entry) {
     setDetailScroll(0);
     savedScroll.current.push(window.scrollY);
-    setStack((current) => [...current, { id, page: 1, contextId, markerId, videoPosition }]);
+    setStack((current) => [...current, { ...entry, page: 1 }]);
     window.scrollTo(0, 0);
   }
   function back() {
+    if (stack.length === 1 && !albumViewId && leaveDeskItem()) return;
     setBackMenu(null);
     const scroll = savedScroll.current.pop() || 0;
     setDetailScroll(scroll);
     setStack((current) => current.slice(0, -1));
     if (stack.length === 1) requestAnimationFrame(() => {
       window.scrollTo(0, scroll);
-      if (!albumViewId && listOpener.current?.isConnected) listOpener.current.focus({ preventScroll: true });
+      const opener = reading ? document.querySelector(".reading-list .reading-row[aria-current=true]") : listOpener.current;
+      if (!albumViewId && opener?.isConnected) opener.focus({ preventScroll: true });
     });
   }
-  function chooseTab(key) {
+  function applyFilter(filter, entry, scroll = window.scrollY) {
+    // Opening a single desk item is a detour. Do not replace the search or
+    // material filter the user previously had in the library.
+    if (!entry) {
+      const criteria = libraryFilter(filter);
+      if (tab !== criteria.kind) restoreTab(criteria.kind, scroll, true);
+      setQ(criteria.q); setTags(criteria.tags); setTagMatch(criteria.tagMatch);
+      setMaterialOnly(criteria.materialOnly); setUntagged(criteria.untagged);
+    }
+    finishManaging();
+    setImports([]); setPurgeNotice(""); setError(""); setBackMenu(null);
+    setStack([]); setAlbumViewId(null); setDetailScroll(0);
+    restoringTab.current = false;
+    savedScroll.current = [];
+    fromDesk.current = Boolean(entry);
+    if (entry) {
+      if (entry.kind === "album") setAlbumViewId(entry.id);
+      else setStack([{ id: entry.id, page: 1, deskItem: true, highlight: entry.highlight }]);
+    }
+    window.scrollTo(0, 0);
+  }
+  function leaveDeskItem() {
+    if (!fromDesk.current) return false;
+    fromDesk.current = false;
+    setBackMenu(null); setStack([]); setAlbumViewId(null);
+    savedScroll.current = [];
+    if (location.hash === "#wiki" && history.state?.jivaDeskItem) window.history.back();
+    else location.hash = "desk";
+    return true;
+  }
+  function chooseTab(key, { filter = false } = {}) {
+    fromDesk.current = false;
     if (key === tab) {
       if (stack.length || albumViewId) {
         const scroll = savedScroll.current[0] || 0;
@@ -416,11 +489,12 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
       }
       return;
     }
-    history.pushState({ ...history.state, wikiTab: key, jivaCanGoBack: true }, "");
-    restoreTab(key);
+    history.pushState({ ...history.state, wikiTab: key, jivaDeskItem: false, jivaCanGoBack: true }, "");
+    restoreTab(key, window.scrollY, filter);
   }
-  function restoreTab(key, scroll = window.scrollY) {
+  function restoreTab(key, scroll = window.scrollY, filter = false) {
     if (key === tab) return;
+    fromDesk.current = false;
     // Details are closed on category changes, so retain the underlying list's
     // position instead of applying a long article's offset to a shorter list.
     const listScroll = restoringTab.current ? (savedList?.scroll ?? 0) : scroll;
@@ -433,9 +507,11 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
     setBackMenu(null);
     finishManaging();
     setImports([]); setPurgeNotice(""); setError(""); setLastDeleted([]);
-    setTab(key); setStack([]); setAlbumViewId(context?.albumViewId || null);
-    savedScroll.current = context?.savedScroll || []; setQ(context?.q || "");
-    restoringTab.current = true;
+    setTab(key); setStack([]); setAlbumViewId(filter ? null : context?.albumViewId || null);
+    // Type filters narrow the current results. Sidebar and history restore each category's reading position.
+    savedScroll.current = filter ? [] : context?.savedScroll || [];
+    if (!filter) setQ(context?.q || "");
+    restoringTab.current = !filter;
     window.scrollTo(0, 0);
   }
   function selectFiles(chosen) {
@@ -476,9 +552,10 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
     writeLock.current = true; setBusy(true); setError(""); setPurgeNotice("");
     try {
       // Match the API's bounded batch size even when many pages are selected.
-      for (let offset = 0; offset < ids.length; offset += 100) {
-        await request("/api/elements/material", { method: "PATCH", body: JSON.stringify({ ids: ids.slice(offset, offset + 100), material }) });
-        setSelected((current) => { const next = new Set(current); ids.slice(offset, offset + 100).forEach((id) => next.delete(id)); return next; });
+      for (let offset = 0; offset < ids.length; offset += maxElementBatch) {
+        const batch = ids.slice(offset, offset + maxElementBatch);
+        await request("/api/elements/material", { method: "PATCH", body: JSON.stringify({ ids: batch, material }) });
+        setSelected(current => { const next = new Set(current); batch.forEach(id => next.delete(id)); return next; });
       }
       setPurgeNotice(material ? "已标记为资料" : "已取消资料标记");
     } catch (failure) { setError(`资料标记修改未全部完成：${failure.message}。未完成项保留选中，可重试。`); }
@@ -519,16 +596,23 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
     } catch (failure) { setError(failure.message); refresh(); }
     finally { setPurgeConfirmation(null); setPurgeConfirmPhrase(""); writeLock.current = false; setBusy(false); }
   }
-  function contentSaved(element, entry) {
-    setImports((rows) => [...rows, { name: entry.file?.name || elementLabel(element), status: savedContentStatus(element), id: element.id }]);
-    if (tab === "canvas") setCanvasAdded((current) => [...new Set([...current, element.id])]);
+  function contentSaved(added) {
+    // Publish one library revision per attempt, including partial successes.
+    const receipts = added.map(({ element, entry }) => ({
+      name: entry.file?.name || elementLabel(element), status: savedContentStatus(element), id: element.id,
+    }));
+    setImports(rows => [...rows, ...receipts]);
+    if (tab === "canvas") setCanvasAdded(current => [...new Set([...current, ...receipts.map(row => row.id)])]);
     refresh();
   }
   function completeCreation(elements) {
     setCreation(null);
     if (tab !== "canvas" && elements.length === 1 && elements[0].kind === "text") {
+      // Opening the saved note is the receipt. Keep results for other imports.
+      setImports(rows => rows.filter(row => row.id !== elements[0].id));
       if (tab === "trash") setTab("all");
-      open(elements[0].id);
+      listOpener.current = null;
+      showDetail({ id: elements[0].id });
     }
   }
   async function restore(ids) {
@@ -552,21 +636,25 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
   // 「问 Agent」 lives in each page header (library, canvas, detail) as a secondary action — no breadcrumb bar.
   const askAgent = !readOnly && onAskAgent ? <button className="wiki-ask-agent" data-agent-trigger disabled={busy || detailBusy || creationBusy || canvasBusy} onClick={onAskAgent} aria-label="问 Agent" title="问 Agent"><MessageCircle size={16} aria-hidden="true" /><span>问 Agent</span></button> : null;
   function openContentMenu(event, element) {
-    if (busy || detailBusy || element.deletedAt) return;
+    if (busy || detailBusy || element.deletedAt || element.kind === "album") return;
     event.preventDefault(); event.stopPropagation();
-    setBackMenu({ x: event.clientX, y: event.clientY, element, dialog: event.target.closest('dialog[open]') });
+    const anchor = event.type === "click" ? event.currentTarget.getBoundingClientRect() : null;
+    setBackMenu({ x: anchor?.left ?? event.clientX, y: anchor?.bottom ?? event.clientY, element, dialog: event.target.closest('dialog[open]') });
   }
   const { label: tabLabel, icon: categoryIcon } = tabs.find((entry) => entry.key === tab);
-  const materialFilter = tab !== "trash" && materialOnly;
-  const hasFilters = Boolean(q.trim() || tags.length || materialFilter);
+  const showLibraryFilters = tab !== "trash" && tab !== "canvas";
+  const materialFilter = showLibraryFilters && materialOnly;
+  const filterCount = Number(Boolean(q.trim())) + tags.length + Number(untagged) + Number(materialFilter);
+  const hasFilters = filterCount > 0;
   const firstEntry = !hasFilters && tab === "all" && !readOnly;
-  const emptyTitle = hasFilters ? "没有找到相关内容"
+  const clearedQueue = untagged && filterCount === 1;
+  const emptyTitle = clearedQueue ? "没有未加标签的内容" : hasFilters ? "没有找到相关内容"
     : tab === "trash" ? "回收站是空的"
     : tab !== "all" ? `暂无${tabLabel}`
     : readOnly ? "暂无共享内容" : "这个空间还没有内容";
   function clearFilters() {
     setQ("");
-    setTags([]);
+    setTags([]); setUntagged(false); setTagMatch("any");
     if (materialFilter) setMaterialOnly(false);
   }
   const emptyAction = hasFilters ? <button disabled={busy} onClick={clearFilters}>清空筛选</button>
@@ -575,18 +663,14 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
       <button disabled={busy} onClick={addContent}><NotebookPen size={16} />写笔记</button>
       <button disabled={busy} onClick={() => files.current?.click()}><Upload size={16} />从文件导入</button>
     </> : null;
-  const emptyHint = hasFilters ? "试试其他关键词，或清空当前筛选条件。"
+  const emptyHint = clearedQueue ? "清空筛选即可查看其他内容。" : hasFilters ? "试试其他关键词，或清空当前筛选条件。"
     : tab === "trash" ? "移入回收站的内容会出现在这里，可以随时恢复。"
     : firstEntry ? "把图片或视频拖到这里，也可以直接粘贴文字或图片。" : undefined;
   return <div className={`wiki-shell ${spaceSwitching ? "is-space-switching" : ""}`} onContextMenu={(event) => {
     setBackMenu(null);
     const card = event.target.closest("[data-element-id]");
-    const element = !stack.length && card && [...(list.data?.elements || []), ...(list.data?.possible || [])].find((entry) => String(entry.id) === card.dataset.elementId);
-    if (element && !element.deletedAt && !busy && !document.querySelector("dialog[open]")) {
-      event.preventDefault();
-      setBackMenu({ x: event.clientX, y: event.clientY, element });
-      return;
-    }
+    const element = !stack.length && !managing && card && listedElement(Number(card.dataset.elementId));
+    if (element && !document.querySelector("dialog[open]")) return openContentMenu(event, element);
     if (!stack.length || document.querySelector("dialog[open]") || window.getSelection()?.toString()
       || event.target.closest(".wiki-sidebar, a, button, input, textarea, select, summary, img, video, audio, pre, [contenteditable], [role='menu']")) return;
     event.preventDefault();
@@ -606,83 +690,102 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
         {purgeNotice && <p className="wiki-toast" role="status"><CheckCircle2 size={17} aria-hidden="true" /><span>{purgeNotice}</span><button className="icon-only button-sm" aria-label="关闭提示" onClick={() => setPurgeNotice("")}><X size={16} /></button></p>}
       </div>
       {error && <p className="wiki-error" role="alert">{error}<button onClick={() => setError("")}>关闭提示</button></p>}
-      {stack.length === 0 && imports.length > 0 && <section className="wiki-imports" aria-label="保存结果"><header><strong>保存结果</strong><button className="text-button" disabled={busy || creationBusy} onClick={() => setImports([])}>收起</button></header><ul>{imports.map((row, index) => <li key={index}><span>{row.name}</span><span>{row.status}</span><button className="text-button" disabled={busy || detailBusy || creationBusy} onClick={() => open(row.id)} aria-label={`查看保存结果：${row.name}`}>查看</button></li>)}</ul></section>}
+      {stack.length === 0 && imports.length > 0 && <section className="wiki-imports" aria-label="保存结果">
+        <header>
+          <strong>保存结果 · {imports.length} 项</strong>
+          <button className="text-button" disabled={busy || creationBusy} onClick={() => setImports([])}>收起</button>
+        </header>
+        <ul>{imports.map((row, index) => <li key={index}>
+          <span title={row.name}>{row.name}</span>
+          <span>{row.status}</span>
+          <button className="text-button" disabled={busy || detailBusy || creationBusy}
+            onClick={() => open(row.id)} aria-label={`查看保存结果：${row.name}`}>查看</button>
+        </li>)}</ul>
+      </section>}
       {tab === "canvas" && <div hidden={stack.length > 0 || Boolean(albumViewId)}><CanvasBoundary onBack={() => chooseTab("all")}><Suspense fallback={<p className="wiki-muted">正在打开画布…</p>}><WikiCanvas headerActions={askAgent} readOnly={readOnly} revision={resourceRevision} addedIds={canvasAdded} visible={stack.length === 0} externalBusy={busy || detailBusy || Boolean(creation)} onChanged={refresh} onBusyChange={setCanvasBusy} onAdd={addContent} onOpen={open} /></Suspense></CanvasBoundary></div>}
       <div hidden={stack.length > 0 || Boolean(albumViewId) || tab === "canvas"}>
         <FloatingLayer mode="inline" className="wiki-float" headerClassName="wiki-page-header page-header" filtersClassName="wiki-toolbar"
           title={<><h1>{tabLabel}</h1><span className="wiki-result-count" role="status">{list.data ? (list.data.possible?.length ? "0 条明确匹配" : hasCollapsedMembers ? `${list.data.pagination.total} 项 · ${list.data.totalElements} 条内容` : `${list.data.pagination.total} 条内容`) : list.error ? "读取失败" : "正在读取…"}</span></>}
-          search={<div className="wiki-search"><Search size={18} aria-hidden="true" /><input ref={searchInput} aria-label="搜索内容" aria-keyshortcuts="Control+K Meta+K /" value={q} disabled={busy} onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(event) => { if (event.key === "Escape" && !event.nativeEvent.isComposing && q) { event.preventDefault(); event.stopPropagation(); setQ(""); } }} placeholder={readOnly || tab === "trash" ? "搜索文字或文件名…" : "搜索文字、文件名或描述画面…"} />{q
-              ? <button type="button" className="icon-only button-sm" disabled={busy} aria-label="清除搜索词" onClick={() => { setQ(""); searchInput.current?.focus(); }}><X size={15} /></button>
-              : <kbd className="wiki-search-hint" aria-hidden="true">{modKey} K</kbd>}</div>}
+          search={<LibrarySearch inputRef={searchInput} value={q} onChange={setQ} disabled={busy}
+            semantic={!readOnly && tab !== "trash"} localOnly={localSearch} onLocalChange={local ? setLocalOnly : undefined}
+            hasResults={browsingElements.length > 0 && tab !== "trash"} />}
           actions={!readOnly && (tab === "trash"
             ? <button className="danger-quiet" disabled={busy || list.loading || !hasFilters && !list.data?.elements.length} onClick={() => { setPurgeConfirmPhrase(""); setPurgeConfirmation({ all: true }); }}><Trash2 size={16} />清空回收站</button>
-            : <>{askAgent}<Button variant="primary" disabled={busy} onClick={addContent}><Plus size={16} />添加内容</Button></>)}
+            : <>{askAgent}<Button variant="primary" aria-keyshortcuts="N" title="添加内容 · N" disabled={busy} onClick={addContent}><Plus size={16} />添加内容</Button></>)}
           filters={<>
-          {tab !== "trash" && tab !== "canvas" && <div className="wiki-type-chips" role="group" aria-label="快速筛选">
+          {showLibraryFilters && <div className="wiki-type-chips" data-searching={Boolean(searchTerm) || undefined} role="group" aria-label="快速筛选">
             {contentSections.filter((section) => section.key !== "canvas").map((section) => <button type="button" key={section.key}
-              aria-label={`快速筛选：${section.label}`} aria-pressed={tab === section.key} disabled={busy} onClick={() => chooseTab(section.key)}>
+              aria-label={`快速筛选：${section.label}`} aria-pressed={tab === section.key} disabled={busy} onClick={() => chooseTab(section.key, { filter: true })}>
               {section.key === "all" ? "全部" : section.label}
             </button>)}
           </div>}
-          <TagFilter aliases={availableTags.data?.aliases || []} tags={availableTags.data?.tags || []} results={list.data?.elements || []} selected={tags} disabled={busy} onChange={setTags} />
+          {showLibraryFilters && <label className="wiki-material-filter">
+            <input type="checkbox" checked={materialOnly} disabled={busy} onChange={event => setMaterialOnly(event.target.checked)} />仅看资料
+          </label>}
+          <TagFilter aliases={availableTags.data?.aliases || []} tags={availableTags.data?.tags || []} results={list.data?.elements || []} selected={tags} disabled={busy} untagged={untagged}
+            onUntagged={value => { setUntagged(value); setTags([]); }}
+            onChange={next => { setTags(next); setUntagged(false); }} />
           {tags.length > 1 && <Select className="wiki-tag-match" aria-label="标签匹配方式" value={tagMatch} disabled={busy} onChange={setTagMatch}
             options={[{ value: "any", label: "任意匹配" }, { value: "all", label: "全部匹配" }]} />}
-          {materialFilter && <button className="wiki-active-filter button-sm" disabled={busy} aria-label="取消仅看资料" onClick={() => setMaterialOnly(false)}><BookOpen size={14} />仅看资料<X size={13} /></button>}
-          {tab === "text" && !readOnly && <Select className="wiki-text-sort" aria-label="文字排序" title="使用次数 = 引用次数 + 复制次数（全部历史记录）" value={textSort} disabled={busy} onChange={setTextSort}
-            options={[{ value: "updated", label: "最近更新" }, { value: "usage", label: "使用次数从多到少" }]} />}
-          <ViewMenu disabled={busy} changed={materialFilter || view === "grid" || stacking}>
-            <div className="wiki-view-menu-row"><span>布局</span>
-              <div className="wiki-view-switch ui-segmented" role="group" aria-label="内容视图">
-                <button type="button" aria-label="网格视图" title="网格视图" aria-pressed={view === "grid"} disabled={busy} onClick={() => setView("grid")}><LayoutGrid size={16} /><span>网格</span></button>
-                <button type="button" aria-label="瀑布流视图" title="瀑布流视图" aria-pressed={view === "masonry"} disabled={busy} onClick={() => setView("masonry")}><PanelsTopLeft size={16} /><span>瀑布流</span></button>
-              </div>
-            </div>
-            {view === "masonry" && <label className="wiki-size-control wiki-view-menu-row">
-              <span>图片大小</span><input aria-label="瀑布流图片大小" type="range" min="200" max="560" step="20" value={cardWidth} disabled={busy} onChange={(event) => setCardWidth(Number(event.target.value))} /><span>{cardWidth}px</span>
-            </label>}
-            {["all", "text", "image", "video"].includes(tab) && <button type="button" className="wiki-stack-toggle" aria-pressed={stackSimilar} disabled={busy || managing}
-              onClick={() => setStackSimilar((value) => !value)}><span>堆叠相似内容</span><i aria-hidden="true" /></button>}
-            {tab !== "trash" && <label className="wiki-material-filter"><input type="checkbox" checked={materialOnly} disabled={busy} onChange={(event) => setMaterialOnly(event.target.checked)} />仅看资料</label>}
-          </ViewMenu>
-          {!readOnly && !managing && <Menu className="wiki-list-menu" disabled={busy} items={[
-            { label: "批量管理", icon: ListChecks, disabled: list.loading || !list.data?.elements.length, onSelect: () => { setSelected(new Set()); setManaging(true); } },
-            tab !== "trash" && { label: "导入文件夹为图集", icon: Upload, disabled: creationBusy, onSelect: () => albumFolderInput.current?.click() },
-            tab !== "trash" && !['read-only', 'lan-edit'].includes(document.querySelector('meta[name="wiki-access"]')?.content) && { label: "导入参考图集", icon: Images, disabled: creationBusy, onSelect: () => setReferenceImportOpen(true) },
-          ]} />}</>}>
-        {managing && <div className="wiki-batch-toolbar" role="region" aria-label="批量管理">
-          <span role="status">已选 {selected.size} 项</span>
-          {stackSimilar && <span className="wiki-muted">已展开堆叠，逐项选择内容</span>}
-          <button className="text-button" disabled={busy || list.loading || !list.data?.elements.length} onClick={() => setSelected(new Set(list.data.elements.map((element) => element.id)))}>全选已加载内容</button>
-          <button className="text-button" disabled={busy || !selected.size} onClick={() => setSelected(new Set())}>清空选择</button>
-          {tab === "trash" && <button disabled={busy || list.loading || !selected.size} onClick={() => restore([...selected])}><RotateCcw size={15} />恢复选中项</button>}
-          {tab !== "trash" && <><button disabled={busy || list.loading || !selected.size} onClick={() => setMaterial([...selected], true)}>标记为资料</button><button disabled={busy || list.loading || !selected.size} onClick={() => setMaterial([...selected], false)}>取消资料标记</button>
-          <button disabled={busy || list.loading || !selected.size || (spaceProps.spaces?.length || 0) < 2} onClick={() => setMoveOpen(true)}>移动到…</button></>}
-          <button className="danger-quiet" disabled={busy || list.loading || !selected.size} onClick={() => { if (tab === "trash") { setPurgeConfirmPhrase(""); setPurgeConfirmation({ ids: [...selected] }); } else trashSelected(); }}><Trash2 size={15} />{busy ? "正在处理…" : tab === "trash" ? "永久删除选中项" : "移入回收站"}</button>
-          <button className="text-button" disabled={busy} onClick={finishManaging}>退出管理</button>
-        </div>}
+          {filterCount > 1 && !!list.data?.pagination.total &&
+            <button type="button" className="text-button button-sm wiki-clear-filters" disabled={busy} onClick={clearFilters}>清空筛选</button>}
+          <div className="wiki-view-actions">
+            {spaceId && showLibraryFilters && !managing && <LibraryFilters
+              current={{ kind: tab, q: searchTerm, tags, tagMatch: tags.length > 1 ? tagMatch : "any", materialOnly, untagged }}
+              shortcuts={shortcuts.shortcuts} onChanged={shortcuts.refresh} spaceId={spaceId} disabled={busy} onUse={applyFilter} />}
+            <LibraryViewControls settings={settings} tab={tab} local={local} busy={busy} managing={managing} stacking={stacking} />
+            {!readOnly && !managing && <Menu className="wiki-list-menu" disabled={busy} items={[
+              { label: "批量管理", icon: ListChecks, disabled: list.loading || !list.data?.elements.length, onSelect: () => { setSelected(new Set()); setManaging(true); } },
+              spaceId && ["all", "text"].includes(tab) && { label: "导出空间笔记", icon: Download, onSelect: () => setNoteExport({}) },
+              tab !== "trash" && { label: "导入文件夹为图集", icon: Upload, disabled: creationBusy, onSelect: () => albumFolderInput.current?.click() },
+              tab !== "trash" && local && { label: "导入参考图集", icon: Images, disabled: creationBusy, onSelect: () => setReferenceImportOpen(true) },
+            ]} />}
+          </div></>}>
+        {managing && <LibraryBatchBar selected={selected} elements={list.data?.elements} busy={busy} loading={list.loading}
+          trash={tab === "trash"} stackSimilar={stackSimilar && !["trash", "album"].includes(tab)} local={local} canMove={spaceProps.spaces?.length > 1}
+          onSelect={setSelected} onExport={setNoteExport} onExit={finishManaging} onBusyChange={setBusy} onMaterial={setMaterial} onRestore={restore}
+          onTagged={count => {
+            setSelected(new Set()); refresh();
+            setPurgeNotice(count ? `已为 ${count} 项添加标签` : "所选内容已有这些标签");
+          }}
+          onMove={() => setMoveOpen(true)}
+          onRemove={() => {
+            if (tab !== "trash") return trashSelected();
+            setPurgeConfirmPhrase(""); setPurgeConfirmation({ ids: [...selected] });
+          }} />}
         {availableTags.error && <p className="wiki-error" role="alert">标签列表读取失败<button onClick={refresh}>重试</button></p>}
-        {list.data?.searchNotice && <p className="wiki-muted" role="status">{list.data.searchNotice}</p>}
+        {list.data?.searchNotice && <p className="wiki-muted wiki-search-notice" role="status">{list.data.searchNotice}</p>}
         {list.error && <p className="wiki-error" role="alert">{list.error}<button onClick={list.retry}>重试</button></p>}
         {list.loading && !list.data && <div className="wiki-list-loading" role="status"><p className="wiki-muted"><span className="spinner" aria-hidden="true" />正在读取内容…</p>
           <div className="wiki-skeleton-grid" aria-hidden="true">{Array.from({ length: 8 }, (_, index) => <span key={index} className="skeleton" />)}</div></div>}
-        {!list.error && list.data?.elements.length === 0 && !list.data?.possible?.length && <EmptyState className={firstEntry ? "wiki-empty wiki-first-entry" : "wiki-empty"} icon={firstEntry ? Landscape : hasFilters ? Search : categoryIcon}
+        {!list.error && !list.data?.localPreview && list.data?.elements.length === 0 && !list.data?.possible?.length && <EmptyState className={firstEntry ? "wiki-empty wiki-first-entry" : "wiki-empty"} icon={firstEntry ? Landscape : hasFilters ? Search : categoryIcon}
           title={emptyTitle} actions={emptyAction}>{emptyHint}</EmptyState>}
-        <WindowedWikiGrid key={query.toString()} blockSizes={blockSizes} masonry={view === "masonry"} cardWidth={cardWidth}>{list.data?.elements.map((element, index) => <MediaStackCard key={element.id} element={element} loading={index < 8 ? "eager" : "lazy"} onOpen={open} onShowStack={setMediaStackId} onRestore={(id) => restore([id])} onSelect={managing ? toggleSelected : undefined} selected={selected.has(element.id)} disabled={busy} />)}</WindowedWikiGrid>
-        <div className="wiki-load-more" ref={list.sentinel}>
-          {list.data && (list.loading ? <span className="wiki-muted" role="status">正在读取更多内容…</span> : list.hasMore ? <button className="text-button" disabled={busy} onClick={list.error ? list.retry : list.loadMore}>{list.error ? "重试加载" : "加载更多"}</button> : list.data.elements.length > 0 ? <span className="wiki-muted" role="status">已显示全部 {list.data.elements.length} {hasCollapsedMembers ? "项" : "条内容"}</span> : null)}
-        </div>
-        {list.data?.possible?.length > 0 && <section aria-label="可能相关">
-          <h2>可能相关 <small>（{list.data.possible.length} 条）</small></h2>
-          <WikiGrid masonry={view === "masonry"} cardWidth={cardWidth}>{list.data.possible.map((element, index) => <MediaStackCard key={element.id} element={element} loading={index < 8 ? "eager" : "lazy"} onOpen={open} onShowStack={setMediaStackId} disabled={busy} />)}</WikiGrid>
-        </section>}
+        {reading && browsingElements.length > 0 ? <Suspense fallback={<p role="status">正在打开阅读视图…</p>}>
+          {!!list.data?.possible?.length && <h2>可能相关 <small>（{browsingElements.length} 条）</small></h2>}
+          <ReadingList key={listPath} listPath={listPath} list={list} elements={browsingElements}
+            query={searchTerm} positions={readingPositions.current} visible={!stack.length && !albumViewId} busy={busy}
+            onOpen={open} onMenu={openContentMenu} onLocate={locateExcerpt} onSaved={readOnly ? undefined : refresh} onEdit={readOnly ? undefined : editText} onShowStack={setMediaStackId}
+            onError={setError} onNotice={setPurgeNotice} />
+        </Suspense> : <>
+          <WindowedWikiGrid key={query.toString()} blockSizes={blockSizes} masonry={view === "masonry"} cardWidth={cardWidth}>{list.data?.elements.map((element, index) => <MediaStackCard key={element.id} element={element} query={searchTerm} loading={index < 8 ? "eager" : "lazy"} onOpen={open} onShowStack={setMediaStackId} onMenu={openContentMenu} onRestore={(id) => restore([id])} onSelect={managing ? toggleSelected : undefined} selected={selected.has(element.id)} disabled={busy} />)}</WindowedWikiGrid>
+          <div className="wiki-load-more" ref={list.sentinel}>
+            {list.data && !list.data.localPreview && (list.loading ? <span className="wiki-muted" role="status">正在读取更多内容…</span> : list.hasMore ? <button className="text-button" disabled={busy} onClick={list.error ? list.retry : list.loadMore}>{list.error ? "重试加载" : "加载更多"}</button> : list.data.elements.length > 0 ? <span className="wiki-muted" role="status">已显示全部 {list.data.elements.length} {hasCollapsedMembers ? "项" : "条内容"}</span> : null)}
+          </div>
+          {list.data?.possible?.length > 0 && <section aria-label="可能相关">
+            <h2>可能相关 <small>（{list.data.possible.length} 条）</small></h2>
+            <WikiGrid masonry={view === "masonry"} cardWidth={cardWidth}>{list.data.possible.map((element, index) => <MediaStackCard key={element.id} element={element} query={searchTerm} loading={index < 8 ? "eager" : "lazy"} onOpen={open} onShowStack={setMediaStackId} onMenu={managing ? undefined : openContentMenu} disabled={busy} />)}</WikiGrid>
+          </section>}
+        </>}
         </FloatingLayer>
       </div>
       {albumViewId && !stack.length && <AlbumPage key={albumViewId} readingStates={albumReadingStates.current} id={albumViewId} spaceId={spaceProps.currentSpace?.id} revision={resourceRevision} readOnly={readOnly} onBusyChange={setDetailBusy}
         onDetail={open} onContentContextMenu={openContentMenu} onAddReference={readOnly ? undefined : onAddReference}
-        onBack={() => { const scroll = savedScroll.current.pop() || 0; setAlbumViewId(null); requestAnimationFrame(() => window.scrollTo(0, scroll)); }}
+        pinAction={shortcuts.pinAction(albumViewId)}
+        onBack={() => { if (leaveDeskItem()) return; const scroll = savedScroll.current.pop() || 0; setAlbumViewId(null); requestAnimationFrame(() => window.scrollTo(0, scroll)); }}
         onChanged={refresh} />}
-      {stack.length > 0 && <ElementDetail readOnly={readOnly} externalBusy={busy} key={stack.length} id={stack.at(-1).id} relationPage={stack.at(-1).page} externalRevision={resourceRevision}
+      {stack.length > 0 && <ElementDetail readOnly={readOnly} local={local} externalBusy={busy} key={stack.length} id={stack.at(-1).id} pinAction={!albumViewId ? shortcuts.pinAction(stack.at(-1).id) : null}
+        expectedSpaceId={stack.at(-1).deskItem ? spaceId : undefined} anchor={stack.at(-1).anchor} onLocate={locateExcerpt}
+        searchQuery={stack.at(-1).highlight || (browsingIndex >= 0 ? searchTerm : "")} relationPage={stack.at(-1).page} externalRevision={resourceRevision}
         prepared={stack.at(-1).prepared?.revision === resourceRevision ? stack.at(-1).prepared : undefined}
         navigation={browsingIndex < 0 ? undefined : {
           previous: browsingIndex > 0 ? () => navigateDetail(browsingElements[browsingIndex - 1].id) : undefined,
@@ -702,7 +805,10 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
         onRequestMove={!albumViewId && (spaceProps.spaces?.length || 0) > 1 ? (element) => setDetailMoveIds([element.id]) : undefined} />}
     </main>
     {mediaStackId && <MediaStackDialog id={mediaStackId} revision={resourceRevision} readOnly={readOnly} onClose={() => setMediaStackId(null)} onOpen={(id) => { setMediaStackId(null); open(id); }} />}
-    {backMenu && <WikiContextMenu onStartImage={onStartImage} menu={backMenu} onClose={() => setBackMenu(null)} onSetMaterial={readOnly ? undefined : (element) => setMaterial([element.id], !element.material)} onAddReference={readOnly ? undefined : onAddReference} onEdit={readOnly ? undefined : editText} onBack={back} disabled={busy || detailBusy} onNotice={setPurgeNotice} onError={setError} />}
+    {spaceId && noteExport && <Suspense fallback={<p role="status">正在打开笔记导出…</p>}>
+      <NoteExportDialog space={spaceProps.currentSpace} selection={noteExport} onClose={() => setNoteExport(null)} />
+    </Suspense>}
+    {backMenu && <WikiContextMenu pinAction={!albumViewId ? shortcuts.pinAction(backMenu.element?.id) : null} onStartImage={onStartImage} menu={backMenu} onClose={() => setBackMenu(null)} onSetMaterial={!local ? undefined : (element) => setMaterial([element.id], !element.material)} onAddReference={readOnly ? undefined : onAddReference} onEdit={readOnly ? undefined : editText} onBack={back} disabled={busy || detailBusy} onNotice={setPurgeNotice} onError={setError} />}
     {editing && <ElementEditor key={editing.id} element={editing} onBusyChange={setBusy} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); setPurgeNotice("文字已更新"); }} />}
     {!readOnly && <input ref={files} hidden type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.m4v,.webm,.mov,.md,.markdown,.txt,text/plain,text/markdown" aria-label="导入图片、视频或文本文件" onChange={(e) => selectFiles(e.target.files)} />}
     {(moveOpen || detailMoveIds) && <MoveToSpaceDialog spaces={spaceProps.spaces || []} currentSpaceId={spaceProps.currentSpace?.id}
@@ -715,13 +821,13 @@ export default function WikiApp({ onBusyChange, readOnly = false, workspaceNavig
       onClose={() => setReferenceImportOpen(false)} onChanged={refresh} onOpen={id => { setReferenceImportOpen(false); refresh(); open(id); }} />}
     {!readOnly && <input ref={albumFolderInput} hidden type="file" webkitdirectory="" directory="" multiple aria-label="导入文件夹为图集"
       onChange={(e) => { const plan = summarizeDroppedFiles(e.target.files); e.target.value = ""; showFolderPlan(plan); }} />}
-    {creation && <AddContentDialog value={creation} onChange={setCreation} onChooseFiles={() => files.current.click()}
+    {creation && <AddContentDialog spaceName={spaceProps.currentSpace?.name} value={creation} onChange={setCreation} onChooseFiles={() => files.current.click()}
       onClose={() => setCreation(null)} onBusyChange={setCreationBusy} onSaved={contentSaved} onComplete={completeCreation} />}
     {purgeConfirmation && <ConfirmDialog label="确认永久删除" title={purgeConfirmation.all ? "清空回收站？" : `永久删除选中的 ${purgeConfirmation.ids.length} 项？`}
       busy={busy} busyLabel="正在删除…" confirmDisabled={purgeConfirmPhrase !== "永久删除"}
       confirmLabel={purgeConfirmation.all ? "清空回收站" : `永久删除 ${purgeConfirmation.ids.length} 项`}
       onCancel={() => { setPurgeConfirmation(null); setPurgeConfirmPhrase(""); }} onConfirm={purgeTrash}>
-      <p>{purgeConfirmation.all && "包括被筛选隐藏和还未加载的内容。"}原始图片和视频文件、视频标注、对话副本和关联都会删除，无法恢复。</p>
+      <p>仅删除{spaceProps.currentSpace ? `「${spaceProps.currentSpace.name}」` : "当前空间"}回收站中的{purgeConfirmation.all ? "全部内容，包括被筛选隐藏和还未加载的内容" : "选中内容"}。原始图片和视频文件、视频标注、对话副本和关联都会删除，无法恢复。</p>
       <label className="wiki-purge-confirm"><span>输入「永久删除」以确认</span><input value={purgeConfirmPhrase} onChange={(e) => setPurgeConfirmPhrase(e.target.value)} autoFocus disabled={busy} placeholder="永久删除" autoComplete="off" spellCheck={false} /></label>
     </ConfirmDialog>}
     {dragging && <div className="wiki-drop-overlay"><Upload size={42} /><h2>松开后导入；拖入文件夹将识别为图集</h2></div>}

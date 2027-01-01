@@ -1,11 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import { request } from './api.js';
 import { learningModes, learningTopic } from '../../shared/domain/learning.js';
 import './learning.css';
 import LearningActivity from './LearningActivity.jsx';
 
-const Markdown = lazy(() => import('./features/agentWorkbench/WorkbenchMarkdown.jsx'));
+import Markdown from './Markdown.jsx';
 
 export default function LearningContent({ element, topic: serverTopic, readOnly, disabled: externalDisabled, onChanged }) {
   const [agentBusy, setAgentBusy] = useState(false), [confirmRestart, setConfirmRestart] = useState(false);
@@ -76,7 +76,7 @@ export default function LearningContent({ element, topic: serverTopic, readOnly,
       {topic.conversation.length > 0 && <details className="wiki-learning-context" open={clarifying}>
         <summary>{clarifying ? '明确学习需求' : '需求确认记录'}<span>{topic.conversation.length} 条</span></summary>
         <section className="wiki-learning-clarification" aria-label="学习需求澄清">
-        <ol>{topic.conversation.map((message, index) => <li key={index} data-role={message.role}><strong>{message.role === 'user' ? '我' : 'Agent'}</strong><Suspense fallback={<p>{message.text}</p>}><Markdown>{message.text}</Markdown></Suspense></li>)}</ol>
+        <ol>{topic.conversation.map((message, index) => <li key={index} data-role={message.role}><strong>{message.role === 'user' ? '我' : 'Agent'}</strong><Markdown>{message.text}</Markdown></li>)}</ol>
         {clarifying && !readOnly && <form onSubmit={event => { event.preventDefault(); void clarify(); }}>
           {topic.options?.length > 0 && <div className="wiki-learning-actions">{topic.options.map(option => <button type="button" key={option} disabled={disabled || opening} onClick={() => clarify(option)}>{option}</button>)}</div>}
           <label>回答 Agent<textarea aria-label="回答 Agent" value={answer} onChange={event => setAnswer(event.target.value)} rows={3} maxLength={2000} disabled={disabled || opening} placeholder="也可以用自己的话说明…" /></label>
@@ -104,18 +104,18 @@ export default function LearningContent({ element, topic: serverTopic, readOnly,
       {!clarifying && <section className="wiki-learning-study wiki-learning-clarification" aria-label="学习对话">
         <header className="wiki-learning-study-header"><h3>一起学习</h3><span>{topic.studyConversation.length ? `${topic.studyConversation.length} 条对话 · 自动保存` : '在这里讲解、练习和提问'}</span></header>
         {!topic.studyConversation.length && <p className="wiki-muted">点击“继续学习”开始讲解，或直接写下你的问题。</p>}
-        <ol ref={studyHistory} tabIndex={0} aria-label="已保存的学习对话">{topic.studyConversation.map((message, index) => <li key={index} data-role={message.role}><strong>{message.role === 'user' ? '我' : 'Agent'}</strong><Suspense fallback={<p>{message.text}</p>}><Markdown>{message.text}</Markdown></Suspense></li>)}</ol>
+        <ol ref={studyHistory} tabIndex={0} aria-label="已保存的学习对话">{topic.studyConversation.map((message, index) => <li key={index} data-role={message.role}><strong>{message.role === 'user' ? '我' : 'Agent'}</strong><Markdown>{message.text}</Markdown></li>)}</ol>
         {pendingStudy && <div role="status"><p>{pendingStudy}</p><p>Agent 正在回复…</p></div>}
         {!readOnly && <form onSubmit={event => { event.preventDefault(); void study('message'); }}>
           <label>提问或继续学习<textarea aria-label="提问或继续学习" value={studyAnswer} onChange={event => setStudyAnswer(event.target.value)} rows={3} maxLength={6000} disabled={disabled || opening} placeholder="哪里没听懂，可以直接问；也可以让 Agent 继续讲…" /></label>
           <button type="submit" disabled={disabled || opening || !studyAnswer.trim()}>发送</button>
           <small>讲解、练习、回答和学习记录都保存在这张卡片中。</small>
         </form>}
-        {topic.studyMemory && <details className="wiki-learning-memory"><summary>学习记录</summary><Suspense fallback={<p>{topic.studyMemory}</p>}><Markdown>{topic.studyMemory}</Markdown></Suspense></details>}
+        {topic.studyMemory && <details className="wiki-learning-memory"><summary>学习记录</summary><Markdown>{topic.studyMemory}</Markdown></details>}
       </section>}
       {error && <p className="wiki-error" role="alert">{error}</p>}
       {!readOnly && <div className="wiki-learning-restart">{confirmRestart ? <><p>清空这张卡片的需求问答、计划、学习对话和进度，保留原文，重新从普通文字卡片开始。</p><div className="wiki-learning-actions"><button type="button" disabled={disabled || opening} onClick={restart}>清空学习记录并重新开始</button><button type="button" onClick={() => setConfirmRestart(false)}>取消</button></div></> : <button type="button" disabled={disabled || opening} onClick={() => setConfirmRestart(true)}>重新开始</button>}</div>}
     </div>
-    <details className="wiki-learning-document"><summary>我的原文</summary><Suspense fallback={<p role="status">正在读取内容…</p>}><Markdown>{element.body}</Markdown></Suspense></details>
+    <details className="wiki-learning-document"><summary>我的原文</summary><Markdown localNote>{element.body}</Markdown></details>
   </div>;
 }

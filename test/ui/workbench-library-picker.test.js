@@ -83,6 +83,13 @@ test('image sessions select library text and the filtered album view, then appen
   await page.getByRole('group', { name: '生图引擎' }).getByRole('button', { name: 'Grok Build' }).click();
   const prompt = page.getByLabel('任务内容'), trigger = page.getByRole('button', { name: '从内容库选', exact: true });
   const picker = page.getByRole('dialog', { name: '从内容库选', exact: true });
+  const sideView = picker.getByRole('button', { name: '选择：站姿P001 · 侧面' });
+  async function openSideView() {
+    await picker.getByRole('tab', { name: '图集' }).click();
+    await picker.getByRole('button', { name: '打开图集：姿势图集' }).click();
+    await picker.getByLabel('视角', { exact: true }).selectOption('侧面');
+    await sideView.waitFor();
+  }
   const shortcuts = page.getByRole('group', { name: '最近常用' });
   const quickText = shortcuts.getByRole('button', { name: '使用：暖色侧光' });
   const quickImage = shortcuts.getByRole('button', { name: '使用：a_side.png' });
@@ -90,10 +97,9 @@ test('image sessions select library text and the filtered album view, then appen
   await prompt.evaluate(node => node.setSelectionRange(3, 3));
   await trigger.click();
   assert.equal(await picker.getByLabel('搜索素材').evaluate(node => document.activeElement === node), true);
-  await picker.getByRole('tab', { name: '图集' }).click();
-  await picker.getByRole('button', { name: '打开图集：姿势图集' }).click();
-  await picker.getByLabel('视角', { exact: true }).selectOption('侧面');
-  await picker.getByRole('button', { name: '选择：站姿P001 · 侧面' }).click();
+  await picker.getByText('没有匹配的素材。').waitFor();
+  await openSideView();
+  await sideView.click();
   await picker.getByRole('tab', { name: '文字' }).click();
   await picker.getByLabel('搜索素材').fill('侧光');
   await picker.getByRole('button', { name: '按标签筛选' }).click();
@@ -127,7 +133,8 @@ test('image sessions select library text and the filtered album view, then appen
   assert.equal(await prompt.inputValue(), '换成暖色侧光');
   await trigger.click();
   await picker.getByLabel('最近使用').check();
-  await picker.getByRole('button', { name: '选择：a_side.png' }).waitFor();
+  await picker.getByText('没有匹配的素材。').waitFor();
+  assert.equal(await picker.getByRole('button', { name: '选择：a_side.png' }).count(), 0);
   await picker.getByRole('button', { name: '关闭素材选择' }).click();
   await quickImage.click();
   await picker.waitFor({ state: 'hidden' });
@@ -143,10 +150,12 @@ test('image sessions select library text and the filtered album view, then appen
 
   // A failed second read leaves the successful reference attached once; retry only the outstanding item.
   await trigger.click();
-  await picker.getByRole('button', { name: '选择：a_side.png' }).click();
+  await openSideView();
+  await sideView.click();
+  await picker.getByLabel('视角', { exact: true }).selectOption('正面');
   const originalUrl = `**/api/elements/${front.id}/image?*`;
   await page.route(originalUrl, route => route.fulfill({ status: 404 }));
-  await picker.getByRole('button', { name: `选择：${front.image.originalName}`, exact: true }).dblclick();
+  await picker.getByRole('button', { name: '选择：站姿P001 · 正面' }).dblclick();
   await picker.getByRole('alert').filter({ hasText: '读取失败' }).waitFor();
   assert.equal(await page.locator('.workbench-composer .workbench-image-chip').count(), 2);
   await page.unroute(originalUrl);
@@ -174,8 +183,8 @@ test('image sessions select library text and the filtered album view, then appen
   assert.equal(await picker.isVisible(), false);
   await prompt.fill('');
   await trigger.click();
-  const fullImage = picker.getByRole('button', { name: '选择：a_side.png' });
-  await fullImage.waitFor(); assert.equal(await fullImage.isDisabled(), true);
+  await openSideView();
+  assert.equal(await sideView.isDisabled(), true);
   await picker.getByRole('tab', { name: '文字' }).click();
   const warm = picker.getByRole('button', { name: '选择：暖色侧光' });
   await warm.click();
@@ -185,6 +194,66 @@ test('image sessions select library text and the filtered album view, then appen
   assert.equal(await prompt.inputValue(), '暖色侧光\n冷色侧光');
   assert.equal(await page.getByRole('button', { name: '移除参考图', exact: true }).count(), 5);
   assert.equal(turns.length, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('the picker scrolls through standalone images and album contents without losing selections', { timeout: 45000, skip: !executablePath }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'jiva-scroll-picker-'));
+  const app = await createServer({ port: 0, dataDir: root });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  t.after(async () => { await browser.close(); await app.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const album = await (await fetch(new URL('/api/albums', app.url), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: '画册' }),
+  })).json();
+  for (let i = 0; i < 40; i++) {
+    const bytes = await sharp({ create: { width: i % 2 ? 60 : 160, height: 80 + i, channels: 3, background: '#76a89e' } }).png().toBuffer();
+    for (const name of ['single', 'member']) {
+      const headers = { 'x-file-name': `${name}-${i}.png` };
+      if (name === 'member') headers['x-album-id'] = String(album.id);
+      const response = await fetch(new URL('/api/images', app.url), { method: 'POST', headers, body: bytes });
+      assert.ok(response.ok, await response.text());
+    }
+  }
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(6000);
+  await stubWorkbenchModels(page);
+  await page.goto(app.url + '#workbench');
+  await page.getByRole('button', { name: '新建生图对话' }).click();
+  await page.getByRole('button', { name: '从内容库选', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: '从内容库选' });
+  const results = picker.locator('.library-picker-results:visible');
+  const bottom = () => results.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+  const image = name => picker.getByRole('button', { name: `选择：${name}.png`, exact: true });
+  await image('single-39').click();
+  assert.equal(await picker.getByRole('button', { name: /^选择：member-/ }).count(), 0);
+  assert.equal(await picker.getByRole('button', { name: /上一页|下一页/ }).count(), 0);
+  const portrait = await image('single-39').locator('img').boundingBox();
+  const landscape = await image('single-38').locator('img').boundingBox();
+  assert.ok(portrait.height > portrait.width && landscape.height < landscape.width);
+  assert.equal(await image('single-0').count(), 0);
+  const firstEnd = await bottom();
+  await results.locator('.wiki-grid-window').nth(1).waitFor();
+  const afterAppend = await results.evaluate(node => node.scrollTop);
+  assert.ok(firstEnd > 0 && Math.abs(afterAppend - firstEnd) < 5, `scroll jumped from ${firstEnd} to ${afterAppend}`);
+  await bottom();
+  await image('single-0').click();
+  await picker.getByRole('button', { name: '加入 2 张参考图' }).waitFor();
+  await picker.getByLabel('搜索素材').fill('member-');
+  await picker.getByText('没有匹配的素材。').waitFor();
+  await picker.getByLabel('搜索素材').clear();
+  await image('single-39').waitFor();
+  assert.equal(await results.evaluate(node => node.scrollTop), 0);
+  assert.equal(await image('single-39').getAttribute('aria-pressed'), 'true');
+  await picker.getByRole('tab', { name: '图集' }).click();
+  await picker.getByRole('button', { name: '打开图集：画册' }).click();
+  await image('member-0').waitFor();
+  await bottom();
+  await image('member-39').click();
+  await picker.getByRole('button', { name: '加入 3 张参考图' }).click();
+  await picker.waitFor({ state: 'hidden' });
+  assert.equal(await page.getByRole('button', { name: '移除参考图', exact: true }).count(), 3);
   assert.deepEqual(errors, []);
 });
 

@@ -56,9 +56,14 @@ export function createAgentWikiRepository(db) {
       });
     },
     draft(sessionId) {
-      const session = db.prepare("SELECT engine, data->'$.qwenParameters' AS parameters FROM agent_sessions WHERE id=?").get(sessionId);
+      const session = db.prepare(`SELECT engine, data->>'$.imageEngine' AS imageEngine, data->'$.imagePromptModel' AS promptModel,
+        data->'$.qwenParameters' AS parameters FROM agent_sessions WHERE id=?`).get(sessionId);
       if (!session) throw agentError('NOT_FOUND', '会话不存在', 404);
-      const params = session.engine === 'comfyui-qwen' ? { qwenParameters: JSON.parse(session.parameters || '{}') } : {};
+      const params = {
+        ...(session.imageEngine && { imageEngine: session.imageEngine }),
+        ...(session.promptModel != null && { promptModel: JSON.parse(session.promptModel) }),
+        ...((session.imageEngine ?? session.engine) === 'comfyui-qwen' && { qwenParameters: JSON.parse(session.parameters || '{}') }),
+      };
       const row = db.prepare('SELECT * FROM agent_drafts WHERE session_id=?').get(sessionId);
       return row ? { ...params, revision: row.revision, text: row.text, attachments: JSON.parse(row.attachments), requestKey: row.request_key, freshImageContext: Boolean(row.fresh_image_context) } : { ...params, revision: 0, text: '', attachments: [], requestKey: null, freshImageContext: false };
     },
@@ -67,13 +72,18 @@ export function createAgentWikiRepository(db) {
         const previous = this.draft(sessionId);
         const freshImageContext = value.freshImageContext === true;
         const attachments = JSON.stringify(value.attachments);
+        const engineChanged = value.imageEngine !== undefined && value.imageEngine !== previous.imageEngine;
+        const modelChanged = value.promptModel !== undefined && JSON.stringify(value.promptModel) !== JSON.stringify(previous.promptModel);
         const parametersChanged = value.qwenParameters !== undefined && JSON.stringify(value.qwenParameters) !== JSON.stringify(previous.qwenParameters);
-        const unchanged = !parametersChanged && previous.text === value.text && JSON.stringify(previous.attachments) === attachments && previous.freshImageContext === freshImageContext;
+        const unchanged = !engineChanged && !modelChanged && !parametersChanged && previous.text === value.text && JSON.stringify(previous.attachments) === attachments && previous.freshImageContext === freshImageContext;
         if (unchanged && previous.requestKey) return previous;
         if (previous.revision !== value.revision) {
           if (unchanged) return previous;
           throw agentError('DRAFT_CONFLICT', '草稿已在另一窗口变化，请先保留本地内容再刷新', 409);
         }
+        // These choices survive clearing the composer. The session's original provider still owns its native thread.
+        if (engineChanged) db.prepare("UPDATE agent_sessions SET data=json_set(data, '$.imageEngine', ?) WHERE id=?").run(value.imageEngine, sessionId);
+        if (modelChanged) db.prepare("UPDATE agent_sessions SET data=json_set(data, '$.imagePromptModel', json(?)) WHERE id=?").run(JSON.stringify(value.promptModel), sessionId);
         if (parametersChanged) db.prepare("UPDATE agent_sessions SET data=json_set(data, '$.qwenParameters', json(?)) WHERE id=?").run(JSON.stringify(value.qwenParameters), sessionId);
         db.prepare(`INSERT INTO agent_drafts(session_id,revision,text,attachments,request_key,fresh_image_context) VALUES(?,?,?,?,?,?)
           ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision,text=excluded.text,attachments=excluded.attachments,

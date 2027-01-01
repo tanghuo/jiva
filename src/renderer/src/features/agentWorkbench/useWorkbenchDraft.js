@@ -11,7 +11,7 @@ export default function useWorkbenchDraft(sessionId, onError) {
     const entry = entries.current.get(id);
     if (!entry) { entries.current.set(id, { ...saved, edit: 0, saved: 0, queue: Promise.resolve() }); notify(); }
     else if (entry.saved === entry.edit && saved.revision > entry.revision) {
-      Object.assign(entry, saved); notify();
+      Object.assign(entry, saved, { qwenParameters: saved.qwenParameters }); notify();
     }
   }
   async function flush(id = current.current) {
@@ -21,7 +21,8 @@ export default function useWorkbenchDraft(sessionId, onError) {
     const operation = entry.queue.catch(() => {}).then(async () => {
       if (entry.saved === entry.edit && entry.requestKey) return { ...entry };
       const edit = entry.edit, text = entry.text, attachments = [...entry.attachments], freshImageContext = entry.freshImageContext;
-      const saved = await request(`/api/agent/sessions/${id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: entry.revision, text, attachments, freshImageContext, qwenParameters: entry.qwenParameters }) });
+      const saved = await request(`/api/agent/sessions/${id}/draft`, { method: 'PUT', body: JSON.stringify({ revision: entry.revision,
+        text, attachments, freshImageContext, imageEngine: entry.imageEngine, promptModel: entry.promptModel, qwenParameters: entry.qwenParameters }) });
       entry.revision = saved.revision; entry.requestKey = saved.requestKey; entry.saved = edit;
       if (current.current === id) notify();
       return { ...saved };

@@ -9,6 +9,7 @@ export { comfyuiImageExecutor } from "../../agent/executors/comfyui.js";
 export { recoverComfyuiImage } from '../../agent/executors/comfyui.js';
 export { grokBuildImageExecutor } from "../../agent/executors/grokBuild.js";
 export { generateDirectImage } from '../../agent/executors/directImage.js';
+export { generateAntigravityImage } from '../../agent/executors/antigravityImage.js';
 export { generateGrokBuildVideo, recoverGrokBuildVideo, recoverGrokBuildImage } from '../../agent/executors/grokBuild.js';
 export { createTerminalRuntime } from '../../agent/engines/terminalRuntime.js';
 export { grokTerminalOperation } from '../../agent/engines/grokTerminal.js';

@@ -12,7 +12,7 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if (p === '/prompt-pool' && method === 'GET') result = await service.promptPool();
   else if (p === '/prompt-library' && method === 'GET') result = await service.promptLibrary(url.searchParams);
   else if (p === '/prompt-library' && method === 'POST') result = await service.saveQuickPrompt(await readJson(req));
-  else if ((match = /^\/prompt-(pool|story|refine)$/.exec(p)) && method === 'POST') {
+  else if ((match = /^\/prompt-(pool|story|refine|reverse)$/.exec(p)) && method === 'POST') {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     res.once('close', cancel);
@@ -30,6 +30,8 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if (p === '/workspaces' && method === 'GET') result = service.projects();
   else if (p === '/workspaces' && method === 'POST') result = await service.workspace(await body());
   else if (p === '/sessions' && method === 'GET') result = { sessions: service.list() };
+  else if (p === '/sessions/archived' && method === 'GET') result = { sessions: service.archivedSessions() };
+  else if ((match = /^\/sessions\/(\d+)\/placement$/.exec(p)) && method === 'PUT') result = service.setSessionPlacement(Number(match[1]), await body());
   else if (p === '/image-results' && method === 'GET') {
     const before = url.searchParams.get('before');
     result = tasks.imageResults(before === null ? null : Number(before));
@@ -74,6 +76,9 @@ export async function handleAgentWorkbenchRoute(service, req, res, url, access, 
   else if ((match = /^\/sessions\/(\d+)\/read$/.exec(p)) && method === 'PUT') result = service.markResultRead(Number(match[1]), (await body())?.seq);
   else if ((match = /^\/sessions\/(\d+)\/turns$/.exec(p)) && method === 'POST') result = service.submit(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)\/image-redraws$/.exec(p)) && method === 'POST') result = service.redrawImages(Number(match[1]), await body());
+  else if ((match = /^\/sessions\/(\d+)\/image-iterations$/.exec(p)) && method === 'POST') result = service.startImageIteration(Number(match[1]), await body());
+  else if ((match = /^\/sessions\/(\d+)\/image-iterations\/([\w-]{8,120})\/continue$/.exec(p)) && method === 'POST') result = service.startImageIteration(Number(match[1]), await body(), match[2]);
+  else if ((match = /^\/sessions\/(\d+)\/image-iterations\/([\w-]{8,120})\/cancel$/.exec(p)) && method === 'POST') result = await service.cancelImageIteration(Number(match[1]), match[2]);
   else if ((match = /^\/sessions\/(\d+)\/resume$/.exec(p)) && method === 'POST') result = await service.resume(Number(match[1]));
   else if ((match = /^\/sessions\/(\d+)\/policy$/.exec(p)) && method === 'PUT') result = await service.policy(Number(match[1]), await body());
   else if ((match = /^\/sessions\/(\d+)\/draft$/.exec(p)) && method === 'PUT') result = service.saveDraft(Number(match[1]), await body());

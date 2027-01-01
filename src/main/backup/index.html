@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Jiva · 备份助手</title>
+  <link rel="stylesheet" href="view.css">
+  <script src="view.js" defer></script>
+</head>
+<body>
+  <header>
+    <b>Jiva</b><span>备份助手</span>
+    <small>离线模式</small>
+  </header>
+  <main>
+    <div class="intro">
+      <div>
+        <h1 id="title">给资料库留一份副本</h1>
+        <p id="intro">请先完全退出 Jiva 和后台。复制时请保持两个目录不变。</p>
+      </div>
+      <svg viewBox="0 0 188 108" fill="none" aria-hidden="true" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.65">
+        <defs><pattern id="lines" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4 4 0" stroke="currentColor" stroke-width=".75"/></pattern></defs>
+        <circle cx="107" cy="53" r="45" fill="var(--sun)" stroke="none"/>
+        <path opacity=".45" d="M8 93H180M42 98H152M10 48H30M14 42H39M136 14H163M146 19H174"/>
+        <path fill="var(--paper)" d="M52 70 44 25 76 19 84 27 134 18 145 77Z"/>
+        <path fill="url(#lines)" d="M52 70 44 25 76 19 84 27 134 18 145 77Z"/>
+        <path fill="var(--paper)" d="M58 36H141V84H58Z"/>
+        <path fill="var(--paper)" d="M46 43H132V81H46Z"/>
+        <path d="M54 49H100M54 54H80"/>
+        <path fill="var(--paper)" d="M38 61H120L136 92H54ZM120 61 148 47 161 77 136 92Z"/>
+        <path fill="url(#lines)" d="M120 61 148 47 161 77 136 92Z"/>
+        <path d="M78 71H100L102 76H80Z"/>
+        <circle cx="149" cy="74" r="18" fill="var(--ink)"/>
+        <path d="m140 74 6 6 12-13" stroke="var(--paper)" stroke-width="3"/>
+      </svg>
+    </div>
+    <nav aria-label="备份操作">
+      <button id="create" aria-pressed="true">创建副本</button>
+      <button id="verify" aria-pressed="false">校验副本</button>
+    </nav>
+    <section class="panel">
+      <div id="createFields">
+        <div class="row">
+          <div><h2>原数据目录</h2><p id="source">选择含 library.sqlite3 的文件夹</p></div>
+          <button data-pick="source" aria-label="选择原数据目录">选择目录</button>
+        </div>
+        <div class="row">
+          <div><h2>保存位置</h2><p id="destination">建议选择另一块磁盘上的文件夹</p></div>
+          <button data-pick="destination" aria-label="选择保存位置">选择位置</button>
+        </div>
+      </div>
+      <div id="verifyFields" hidden>
+        <div class="row">
+          <div><h2>已有副本</h2><p id="backup">选择同时含 manifest.json 和 data 的文件夹</p></div>
+          <button data-pick="backup" aria-label="选择已有副本">选择副本</button>
+        </div>
+      </div>
+      <div id="feedback" hidden tabindex="-1">
+        <progress max="100" hidden></progress>
+        <strong role="status" id="message"></strong>
+        <p id="output"></p>
+      </div>
+      <footer>
+        <p id="hint">复制笔记、媒体和配置，完成后自动校验。</p>
+        <button id="cancel" hidden>停止操作</button>
+        <button id="run" disabled>开始备份</button>
+      </footer>
+    </section>
+    <p class="privacy" id="privacy">副本未加密，可能含登录信息。请只存到可信的私人位置。</p>
+    <details>
+      <summary>怎样找到原目录和恢复资料？</summary>
+      <p>原目录可以在 Jiva 的“设置 → 数据与备份”里查看。旧版请按原启动方式找到实际使用的 library.sqlite3。选择它所在的文件夹。</p>
+      <p>恢复前先校验副本，关闭 Jiva，再把其中的 data 文件夹复制到新位置，使用兼容版本指向该新目录。请保留原件和已校验的副本。浏览器偏好、系统登录和目录外的文件需单独迁移。</p>
+    </details>
+  </main>
+</body>
+</html>

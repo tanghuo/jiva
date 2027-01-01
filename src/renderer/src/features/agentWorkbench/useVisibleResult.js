@@ -11,7 +11,8 @@ export default function useVisibleResult(scroll, result, detail, ready) {
   const reading = useRef(null);
   useEffect(() => {
     if (!result || !ready || detail?.session.id !== result.sessionId || detail.session.seq < result.seq) return;
-    const target = resultElement(scroll.current?.querySelector(`[data-turn-id="${result.turnId}"]`));
+    const summary = result.iterationKey && scroll.current?.querySelector(`[data-iteration="${CSS.escape(result.iterationKey)}"] .iteration-summary`);
+    const target = summary || resultElement(scroll.current?.querySelector(`[data-turn-id="${result.turnId}"]`));
     if (!target) return;
     let visible = false;
     const read = () => {

@@ -76,7 +76,12 @@ function detachRelations(db, affected, now) {
   }
 }
 
-export function createSpaceRepository(db) {
+export function createSpaceRepository(db, { publicOnly = false, hasAlbums = true } = {}) {
+  // Match the unfiltered library. An album is one card regardless of its size.
+  // Archiving still checks every underlying row, including members and trash.
+  const visibleCount = `(SELECT count(*) FROM elements e WHERE e.space_id=s.id
+    AND e.deleted_at IS NULL AND e.kind IN(1,2,5,6)${publicOnly ? " AND e.local_only=0" : ""}
+    ${hasAlbums ? "AND NOT EXISTS (SELECT 1 FROM album_items a WHERE a.image_id=e.id)" : ""}) AS element_count`;
   function transaction(fn) {
     if (db.isTransaction) return fn();
     db.exec("BEGIN IMMEDIATE");
@@ -85,8 +90,7 @@ export function createSpaceRepository(db) {
   }
 
   function get(id) {
-    return present(db.prepare(`SELECT s.*,
-      (SELECT count(*) FROM elements e WHERE e.space_id=s.id AND e.deleted_at IS NULL AND e.kind IN(1,2,5,6)) AS element_count
+    return present(db.prepare(`SELECT s.*, ${visibleCount}
       FROM spaces s WHERE s.id=? AND s.archived_at IS NULL`).get(id));
   }
 
@@ -114,7 +118,9 @@ export function createSpaceRepository(db) {
     const detached = db.prepare(`SELECT 1 FROM album_items WHERE image_id IN(SELECT value FROM json_each(?))
       AND album_id NOT IN(SELECT value FROM json_each(?)) LIMIT 1`).get(encoded, encoded);
     if (detached) throw elementError('图集成员请通过图集整体移动', 409);
-    const members = db.prepare('SELECT image_id FROM album_items WHERE album_id IN(SELECT value FROM json_each(?))').all(encoded);
+    const members = db.prepare(`SELECT a.image_id, e.space_id FROM album_items a JOIN elements e ON e.id=a.image_id
+      WHERE a.album_id IN(SELECT value FROM json_each(?))`).all(encoded);
+    if (members.some(item => item.space_id !== sourceId)) throw elementError("图集成员不在当前空间，无法移动", 409);
     const moveIds = [...new Set([...ids, ...members.map(item => item.image_id)])].sort((a, b) => a - b);
     const encodedAll = JSON.stringify(moveIds);
     const affected = db.prepare(`WITH moved AS (SELECT value AS id FROM json_each(?)), edges AS (
@@ -147,8 +153,7 @@ export function createSpaceRepository(db) {
       return { affected: affected.map(({ markerId, linkedId, ...edge }) => edge), token };
     },
     list() {
-      return db.prepare(`SELECT s.*,
-        (SELECT count(*) FROM elements e WHERE e.space_id=s.id AND e.deleted_at IS NULL AND e.kind IN(1,2,5,6)) AS element_count
+      return db.prepare(`SELECT s.*, ${visibleCount}
         FROM spaces s WHERE s.archived_at IS NULL ORDER BY s.sort, s.id`).all().map(present);
     },
     get,
@@ -183,6 +188,10 @@ export function createSpaceRepository(db) {
         const content = db.prepare("SELECT count(*) AS n FROM elements WHERE space_id=? AND deleted_at IS NULL AND kind IN(1,2,5,6)").get(id).n;
         const trash = db.prepare("SELECT count(*) AS n FROM elements WHERE space_id=? AND deleted_at IS NOT NULL").get(id).n;
         if (content + trash > 0) throw elementError("请先把空间里的内容搬走或清空回收站，再删除空间", 409);
+        if (db.prepare("SELECT 1 FROM desk_drafts WHERE space_id=? AND body<>''").get(id) ||
+            db.prepare("SELECT 1 FROM desk_filters WHERE space_id=? LIMIT 1").get(id)) {
+          throw elementError("请先处理书桌草稿并移除常用筛选，再删除空间", 409);
+        }
         // Soft-archive keeps historical FK rows stable; UI never lists archived spaces.
         db.prepare("UPDATE spaces SET archived_at=? WHERE id=?").run(new Date().toISOString(), id);
         return { ok: true, id: space.id };

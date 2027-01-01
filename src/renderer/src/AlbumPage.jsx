@@ -24,17 +24,20 @@ import {
 
 const AlbumViewer = lazy(() => import("./AlbumViewer.jsx"));
 
-export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false, onBack, onChanged, onBusyChange, readingStates, onDetail, onAddReference, onContentContextMenu }) {
+export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false, onBack, onChanged, onBusyChange, readingStates, onDetail, onAddReference, onContentContextMenu, pinAction }) {
   const savedReading = useRef(readingStates?.get(id));
   const pendingRestore = useRef(savedReading.current?.anchor || null);
-  const resource = useWikiResource(`/api/albums/${id}`, revision);
-  // Library mutations also refresh an open album. Keep its reading surface
-  // mounted while fetching the same album, without leaking it into another id.
-  const loadedAlbum = useRef(savedReading.current?.data ? { id, data: savedReading.current.data } : null);
+  // Keep this album mounted on a transient refresh failure. A previous visit
+  // can provide the first frame only until the current request resolves.
+  const resource = useWikiResource(`/api/albums/${id}`, revision, 0, 0, { retain: true });
+  const preview = useRef(savedReading.current?.data);
+  const latest = resource.data || (resource.loading ? preview.current : null);
+  const moved = spaceId != null && latest?.album?.spaceId != null && latest.album.spaceId !== spaceId;
   useLayoutEffect(() => {
-    if (resource.data) loadedAlbum.current = { id, data: resource.data };
-  }, [id, resource.data]);
-  const data = resource.data || (loadedAlbum.current?.id === id ? loadedAlbum.current.data : null);
+    if (!resource.loading) preview.current = null;
+    if (moved || (resource.error && !resource.data)) readingStates?.delete(id);
+  }, [id, moved, resource.data, resource.loading, resource.error, readingStates]);
+  const data = moved ? null : latest;
   const album = data?.album;
   const items = data?.items || [];
   const [referenceMode, setReferenceMode] = useState(() => readReferencePreferences(spaceId, id).mode);
@@ -403,9 +406,9 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
     finally { setBusy(false); }
   }
 
-  if (resource.error && !album) {
+  if ((resource.error || moved) && !album) {
     return <section className="wiki-album-page" data-c-surface="album">
-      <p className="wiki-error" role="alert">{resource.error}</p>
+      <p className="wiki-error" role="alert">{moved ? "图集已移出当前空间，请返回后重新选择。" : resource.error}</p>
       <Button data-gesture-back onClick={onBack}>返回</Button>
     </section>;
   }
@@ -500,6 +503,9 @@ export default function AlbumPage({ id, spaceId, revision = 0, readOnly = false,
             <button type="button" className="icon-only button-sm" aria-label="更多" aria-expanded={menuOpen} onClick={() => setMenuOpen((value) => !value)}><MoreHorizontal size={16} /></button>
             {menuOpen && <div className="wiki-album-menu" role="menu">
               <button type="button" role="menuitem" disabled={busy} onClick={() => { setManaging((value) => !value); setMenuOpen(false); }}>{managing ? "完成管理" : "管理"}</button>
+              {pinAction && <button type="button" role="menuitem" disabled={busy} onClick={() => {
+                setMenuOpen(false); void pinAction.run();
+              }}>{pinAction.label}</button>}
               <button type="button" role="menuitem" disabled={busy} onClick={() => sortBy("name")}>按文件名排序</button>
               <button type="button" role="menuitem" disabled={busy} onClick={() => sortBy("added")}>按添加时间排序</button>
               <label className="wiki-album-append">追加图片<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple disabled={busy}

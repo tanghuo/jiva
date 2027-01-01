@@ -11,11 +11,17 @@ import VideoPlayer from "../VideoPlayer.jsx";
 
 export default function CanvasInspector({ id, edge, nodes, edges, revision, busy, readOnly, visible = true, onClose, onSelect, onOpen, onExpand, onChanged, onTrash, onUnlink, onRename, onModalChange }) {
   const [modal, setModal] = useState("");
+  const [editing, setEditing] = useState(null);
   const [relationKind, setRelationKind] = useState(null);
   const detail = useWikiResource(id ? `/api/elements/${id}` : null, revision);
   const related = useWikiResource(id ? `/api/elements/${id}/tag-relations` : null, revision);
   const element = detail.data;
-  function showModal(value) { if (value === "relate") setRelationKind(element.kind); setModal(value); onModalChange(Boolean(value)); }
+  function showModal(value) {
+    if (value === "relate") setRelationKind(element.kind);
+    setEditing(value === "edit" ? element : null);
+    setModal(value);
+    onModalChange(Boolean(value));
+  }
   const connected = id ? edges.filter((entry) => entry.source === id || entry.target === id) : [];
   const labels = new Map(nodes.map((node) => [node.id, canvasTitle(node.data.element)]));
   const label = (nodeId) => labels.get(nodeId) || "内容";
@@ -54,7 +60,7 @@ export default function CanvasInspector({ id, edge, nodes, edges, revision, busy
         {!readOnly && <button className="danger-quiet" disabled={busy} onClick={() => onTrash(element)}><Trash2 size={15} />移入回收站</button>}
       </>}
     </div>}
-    {modal === "edit" && element && <ElementEditor element={element} onClose={() => showModal("")} onSaved={(updated) => { showModal(""); onChanged({ updated }); }} />}
+    {editing && <ElementEditor element={editing} onClose={() => showModal("")} onSaved={(updated) => { showModal(""); onChanged({ updated }); }} />}
     {modal === "relate" && <RelationPicker sourceId={Number(id)} sourceKind={relationKind} onClose={() => showModal("")} onChanged={() => onChanged(id)} />}
   </aside>;
 }

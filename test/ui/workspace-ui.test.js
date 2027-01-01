@@ -182,6 +182,8 @@ test("keyboard users can browse, dismiss and switch spaces without losing focus"
   assert.ok(await focusedIn(menu.getByRole("menuitem", { name: "新建空间" })));
   await page.keyboard.press("Tab");
   await menu.waitFor({ state: "hidden" });
+  assert.ok(await focusedIn(page.getByRole("link", { name: "我的书桌", exact: true })));
+  await page.keyboard.press("Tab");
   assert.ok(await focusedIn(page.getByRole("link", { name: "Agent 工作台", exact: true })));
 });
 
@@ -288,7 +290,6 @@ test("returning to images after changing the shared filter starts the shorter li
   await page.evaluate(() => window.scrollTo(0, 1800));
   await page.waitForFunction(() => window.scrollY === 1800);
   await choose("文字");
-  await page.getByRole("button", { name: "视图", exact: true }).click();
   await page.getByRole("checkbox", { name: "仅看资料", exact: true }).check();
   await choose("图片");
   await page.getByText("已显示全部 12 条内容", { exact: true }).waitFor();
@@ -390,7 +391,7 @@ test("returning to a long detail preserves scroll while its data refreshes", opt
   const { page, app, create } = await setup(t);
   const element = await create(Array.from({ length: 130 }, (_, index) => `第 ${index + 1} 行：需要保留阅读位置的长文。`).join("\n"));
   await page.goto(`${app.url}#wiki`);
-  await page.locator(`[data-element-id="${element.id}"] button`).click();
+  await page.locator(`[data-element-id="${element.id}"] .wiki-card-open`).click();
   await page.locator(".wiki-text-document pre").waitFor();
   await page.evaluate(() => window.scrollTo(0, 700));
   await page.waitForFunction(() => window.scrollY === 700);
@@ -419,7 +420,7 @@ test("late initial relations cannot reset a long detail after restoring its work
     await route.continue();
   });
   await page.goto(`${app.url}#wiki`);
-  await page.locator(`[data-element-id="${element.id}"] button`).click();
+  await page.locator(`[data-element-id="${element.id}"] .wiki-card-open`).click();
   await page.locator(".wiki-text-document pre").waitFor();
   const related = page.getByRole("region", { name: "关联内容", exact: true });
   await related.getByText("正在读取关联…", { exact: true }).waitFor();

@@ -6,6 +6,12 @@ import { childEnvironment } from '../../shared/runtime/childEnvironment.js';
 import { terminateProcessTree } from './processTree.js';
 
 export const antigravityVersion = '1.4.5';
+export async function initializeAntigravityAcp(client) {
+  const init = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'jiva-workbench', version: '1' } });
+  if (init.protocolVersion !== 1 || init.agentInfo?.name !== 'antigravity-acp' || init.agentInfo.version !== antigravityVersion) throw new Error(`Antigravity ACP 版本未验证，请使用 ${antigravityVersion}`);
+  return init;
+}
+
 export async function antigravityExecutable(executable) {
   const candidate = executable || process.env.ANTIGRAVITY_ACP_EXECUTABLE || path.resolve(import.meta.dirname, '../../../.local/antigravity-acp/runtime/agy_acp_server.exe');
   if (!path.isAbsolute(candidate) || !/\.(exe|mjs|cjs|js)$/i.test(candidate)) throw new Error('Antigravity ACP 程序路径必须是绝对路径');

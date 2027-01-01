@@ -1,10 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { GitLog } from '@tomplum/react-git-log';
-import { DiffView, DiffModeEnum } from '@git-diff-view/react';
-import '@git-diff-view/react/styles/diff-view.css';
+import PageErrorBoundary from '../../PageErrorBoundary.jsx';
 import { request } from '../../api.js';
 import { gitEntries } from './projectModel.js';
 import { useProjectTheme } from './useProjectTheme.js';
+
+// The diff viewer bundles all language grammars. History and file lists don't need them.
+const ProjectDiff = lazy(() => import('./ProjectDiff.jsx'));
+
+function FileChanges({ path, patch, theme }) {
+  if (patch === null) return null;
+  if (!patch.includes('@@')) return <p className="wiki-muted">{patch || '这份文件在所选比较中没有文本差异。'}</p>;
+  return <PageErrorBoundary fallback={<pre>{patch}</pre>}>
+    <Suspense fallback={<p role="status">正在打开文件差异…</p>}>
+      <ProjectDiff path={path} patch={patch} theme={theme} />
+    </Suspense>
+  </PageErrorBoundary>;
+}
 
 export default function ProjectGit({project,onFile,contextFiles=[]}) {
   const theme=useProjectTheme();
@@ -40,6 +52,6 @@ export default function ProjectGit({project,onFile,contextFiles=[]}) {
     {contextLoading&&<p role="status">正在定位相关提交…</p>}
     {area==='history'&&<><div className="code-project-refs">{git.refs.map(ref=><span key={ref.name} title={ref.hash}>{ref.name}</span>)}</div>{entries.length?<div className="code-project-history"><GitLog theme={theme} colours="neon-aurora-light" entries={entries} currentBranch={git.branch||'HEAD'} showGitIndex={false} defaultGraphWidth={150} rowSpacing={4} onSelectCommit={choose} filter={visibleCommits}><GitLog.GraphHTMLGrid nodeSize={12}/><GitLog.Table row={({commit})=><div className="code-project-commit-row" role="button" tabIndex={0} aria-label={`提交 ${commit.hash.slice(0,8)} ${commit.message}`} onKeyDown={e=>{if(e.key==='Enter')void choose(commit);}}><code>{commit.hash.slice(0,8)}</code><span>{commit.message}</span><small>{git.commits.find(c=>c.hash===commit.hash)?.refs.join(' · ')}</small></div>}/></GitLog></div>:<p className="wiki-muted">此仓库还没有提交。</p>}</>}
     {error&&<p role="alert" className="wiki-error">{error}</p>}
-    {(selected||area!=='history')&&<div className="code-project-git-detail"><aside><h3>{area==='history'?'本次提交的文件':'变更文件'}</h3>{detail&&<p>{detail.message}</p>}{selected&&!detail&&!error&&<p role="status">正在读取提交…</p>}{!files.length&&<p className="wiki-muted">没有可显示的文件。</p>}{files.map(file=><button key={file} className={path===file?'is-selected':''} onClick={()=>{if(area==='untracked'){setPath(file);onFile(file);}else void diff(file);}}>{file}</button>)}</aside><div className="code-project-diff"><div className="code-project-file-heading"><strong>{path||'选择文件查看差异'}</strong>{path&&<button className="text-button button-sm" onClick={()=>onFile(path)}>在目录中定位</button>}</div>{patch!==null&&(patch.includes('@@')?<DiffView key={`${area}:${selected?.hash}:${path}`} data={{oldFile:{fileName:path},newFile:{fileName:path},hunks:[patch]}} diffViewMode={DiffModeEnum.Unified} diffViewTheme={theme} diffViewHighlight={false}/>:<p className="wiki-muted">{patch||'这份文件在所选比较中没有文本差异。'}</p>)}</div></div>}
+    {(selected||area!=='history')&&<div className="code-project-git-detail"><aside><h3>{area==='history'?'本次提交的文件':'变更文件'}</h3>{detail&&<p>{detail.message}</p>}{selected&&!detail&&!error&&<p role="status">正在读取提交…</p>}{!files.length&&<p className="wiki-muted">没有可显示的文件。</p>}{files.map(file=><button key={file} className={path===file?'is-selected':''} onClick={()=>{if(area==='untracked'){setPath(file);onFile(file);}else void diff(file);}}>{file}</button>)}</aside><div className="code-project-diff"><div className="code-project-file-heading"><strong>{path||'选择文件查看差异'}</strong>{path&&<button className="text-button button-sm" onClick={()=>onFile(path)}>在目录中定位</button>}</div><FileChanges key={`${area}:${selected?.hash}:${path}`} patch={patch} path={path} theme={theme} /></div></div>}
   </section>;
 }

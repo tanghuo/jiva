@@ -99,7 +99,7 @@ export function createAgentTaskRepository(db, onImageTurnState) {
       const pageSize = 24;
       const cursor = before === null ? '' : 'AND (a.created_at, a.id) < (SELECT created_at, id FROM agent_artifacts WHERE id=?)';
       const rows = db.prepare(`SELECT a.id, a.created_at AS createdAt, a.turn_id AS turnId, s.id AS sessionId,
-          s.engine, s.data->>'$.title' AS sessionTitle, substr(t.input->>'$.text', 1, 240) AS prompt,
+          coalesce(t.input->>'$.imageEngine', s.engine) AS engine, s.data->>'$.title' AS sessionTitle, substr(t.input->>'$.text', 1, 240) AS prompt,
           a.metadata->>'$.width' AS width, a.metadata->>'$.height' AS height
         FROM agent_artifacts a
         JOIN agent_turns t ON t.id=a.turn_id

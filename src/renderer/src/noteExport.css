@@ -1,0 +1,14 @@
+.note-export.ui-dialog { width: min(480px, calc(100vw - 24px)); }
+.note-export .ui-dialog-header p { overflow-wrap: anywhere; }
+.note-export .ui-dialog-body { display: grid; gap: var(--sp-4); line-height: 1.65; }
+.note-export .ui-dialog-body p { margin: 0; }
+.note-export-summary { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.note-export-summary > span, .note-export-success { display: flex; align-items: center; gap: var(--sp-2); }
+.note-export-summary > span { background: var(--accent-soft); color: var(--accent); border-radius: var(--r-sm); padding: var(--sp-2) var(--sp-3); font-weight: 600; }
+.note-export-files { display: grid; gap: var(--sp-1); }
+.note-export-files code { font-size: var(--fs-small); overflow-wrap: anywhere; }
+.note-export label { display: grid; gap: var(--sp-2); min-width: 0; }
+.note-export small, .note-export .wiki-muted { color: var(--muted); font-size: var(--fs-small); }
+.note-export-success { color: var(--good); font-size: var(--fs-small); }
+.note-export-success > svg { flex-shrink: 0; }
+.note-export .ui-dialog-footer { flex-wrap: wrap; }

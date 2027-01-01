@@ -27,6 +27,17 @@ export async function handleSpaceRoute(wiki, req, res, url) {
   return false;
 }
 
+/** New writes must name one active space, with no conflicting URL or header. */
+export function requiredRequestSpaceId(wiki, req, url) {
+  const query = url.searchParams.getAll("spaceId");
+  const supplied = [...query, req.headers["x-jiva-space-id"], req.headers["x-space-id"]].filter(v => v !== undefined);
+  const [id] = supplied;
+  if (query.length > 1 || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || supplied.some(v => v !== id)) {
+    throw httpError(400, "请明确指定当前空间");
+  }
+  return resolveRequestSpaceId(wiki, req, url, { required: true });
+}
+
 /** Read spaceId from query, JSON-friendly header, or fall back to the library default. */
 export function resolveRequestSpaceId(wiki, req, url, { required = false } = {}) {
   const raw = url.searchParams.get("spaceId") || req.headers["x-jiva-space-id"] || req.headers["x-space-id"];

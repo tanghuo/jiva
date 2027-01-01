@@ -27,7 +27,7 @@ export function apiUrl(path) {
   return `${apiBase}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-export async function request(path, options = {}) {
+export async function request(path, { blobType, ...options } = {}) {
   const headers = { "content-type": "application/json", ...options.headers };
   if (activeSpaceId && spaceScoped.test(path) && !headers["x-jiva-space-id"]) {
     headers["x-jiva-space-id"] = String(activeSpaceId);
@@ -37,11 +37,19 @@ export async function request(path, options = {}) {
     headers,
   });
   const contentType = response.headers.get("content-type") || "";
+  if (response.ok && blobType) {
+    if (contentType.split(";")[0] !== blobType) throw new Error("未收到预期的文件，请重新下载");
+    const file = await response.blob();
+    if (!file.size || file.size !== Number(response.headers.get("content-length"))) {
+      throw new Error("文件没有完整下载，请重试");
+    }
+    return file;
+  }
   const payload = contentType.includes("application/json")
     ? await response.json()
     : await response.text();
   if (!response.ok || payload?.ok === false) {
-    throw Object.assign(new Error(payload?.error || payload?.message || `HTTP ${response.status}`), { code: payload?.code });
+    throw Object.assign(new Error(payload?.error || payload?.message || `HTTP ${response.status}`), { code: payload?.code, status: response.status });
   }
   return payload;
 }

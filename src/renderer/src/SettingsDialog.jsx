@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState } from "react";
-import { Bot, Palette, ScanEye, Tags, Wifi, Sparkles } from "lucide-react";
+import { readStartupPage, setStartupPage } from "./startupPage.js";
+import { Bot, Database, Palette, ScanEye, Tags, Wifi, Sparkles } from "lucide-react";
+import StorageSettings from "./StorageSettings.jsx";
 import LanSharingSettings from "./LanSharingSettings.jsx";
 import OrganizationPanel from "./OrganizationPanel.jsx";
 import VocabularySettings from "./VocabularySettings.jsx";
@@ -25,7 +27,8 @@ const navGroups = [
   {
     label: "常用",
     items: [
-      { id: "general", icon: Palette, title: "外观与浏览", description: "主题、卡片标签" },
+      { id: "general", icon: Palette, title: "外观与浏览", description: "主题、启动页、卡片标签" },
+      { id: "storage", icon: Database, title: "数据与备份", description: "本机目录、备份与恢复" },
       { id: "sharing", icon: Wifi, title: "局域网共享", description: "访问地址、开关" },
       { id: "agent-connect", icon: Bot, title: "Agent 连接", description: "聊天引擎、程序与模型" },
       { id: "workbench", icon: Sparkles, title: "工作台与提示词", description: "工作台开关、提示词优化模型" },
@@ -44,6 +47,8 @@ const navGroups = [
 
 export default function SettingsDialog({ theme, onThemeChange, atmosphere = "full", onAtmosphereChange, liquidGlass = true, onLiquidGlassChange, cardTagDisplay, onCardTagDisplayChange, onChanged, onClose, initialSection = "general" }) {
   const contentRef = useRef(null);
+  const [startup, setStartup] = useState(readStartupPage);
+  const [startupError, setStartupError] = useState(false);
   const [activeSection, setActiveSection] = useState(initialSection);
   const [elementUsageOpen, setElementUsageOpen] = useState(false);
   const [sharingBusy, setSharingBusy] = useState(false);
@@ -113,6 +118,7 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
         </div>)}
       </nav>
       <div className="settings-content" ref={contentRef}>
+      {activeSection === "storage" && <StorageSettings />}
       {activeSection === 'pan115' && <div id="settings-pan115"><Pan115Connections /></div>}
       <div id="settings-general" hidden={activeSection !== "general"}>
       <section className="settings-section" aria-labelledby="appearance-settings-heading">
@@ -143,6 +149,18 @@ export default function SettingsDialog({ theme, onThemeChange, atmosphere = "ful
       <section className="settings-section" aria-labelledby="browsing-settings-heading">
         <header className="settings-section-header"><Tags size={19} /><h3 id="browsing-settings-heading">浏览偏好</h3></header>
         <div className="wiki-form-fields">
+          <label htmlFor="settings-startup">启动时打开</label>
+          <select id="settings-startup" value={startup} onChange={event => {
+            const value = event.target.value;
+            if (setStartupPage(value)) { setStartup(value); setStartupError(false); }
+            else setStartupError(true);
+          }}>
+            <option value="last">上次的页面</option>
+            <option value="desk">我的书桌</option>
+            <option value="wiki">全部内容</option>
+            <option value="workbench">Agent 工作台</option>
+          </select>
+          {startupError && <small role="alert">未能记住启动页，请检查浏览器的 Cookie 设置。</small>}
           <label htmlFor="settings-card-tags">标签显示</label>
           <select id="settings-card-tags" value={cardTagDisplay} onChange={(event) => onCardTagDisplayChange(event.target.value)}>
             <option value="always">始终显示</option>

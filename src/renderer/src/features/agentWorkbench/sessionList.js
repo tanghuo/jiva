@@ -1,3 +1,10 @@
+// Unseen sessions stay at the front in server order. Only reorder the sidebar copy.
+export function orderRecentSessions(sessions, ids) {
+  const rank = new Map(ids.map((id, index) => [id, index]));
+  return [...sessions].sort((a, b) => Number(!!b.data.pinned) - Number(!!a.data.pinned)
+    || (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
+}
+
 // Notices come from the session-state stream. A detail refresh of the open session can be newer.
 export function applySessionNotice(sessions, notice) {
   if (!Array.isArray(sessions) || !notice || !Number.isFinite(notice.id) || !Number.isFinite(notice.revision)) return sessions;

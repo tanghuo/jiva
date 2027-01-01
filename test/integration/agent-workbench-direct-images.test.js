@@ -25,6 +25,14 @@ test('direct image sessions use the selected login, isolated turns and no agent 
   const bytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
   const inputs = [];
   const completed = output => ({ type: 'response.completed', response: { output } });
+  const rejections = [
+    ['模型不匹配', 400, { error: { type: 'invalid_request_error', code: 'model_not_found',
+      message: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account." } }, /HTTP 400.*model_not_found.*gpt-6\.3-astra/],
+    ['参数错误', 422, { error: { code: 'invalid_value', param: 'input[0].content[1]', message: 'Invalid image ' + token + ' test-account data:image/png;base64,abcd' }, input: 'do-not-echo' }, /HTTP 422.*invalid_value.*input\[0\]\.content\[1\].*Invalid image/],
+    ['请求错误', 400, { detail: 'Unsupported parameter: example' }, /HTTP 400.*Unsupported parameter: example/],
+    ['网关错误', 400, '<html>do-not-echo</html>', /HTTP 400.*没有提供具体原因/],
+    ['响应过大', 400, { error: { message: 'do-not-echo' + 'x'.repeat(70000) } }, /HTTP 400.*没有提供具体原因/],
+  ];
   const explanations = [
     ['文字回复', [completed([{ type: 'message', content: [{ type: 'output_text', text: '请说明需要修改哪张图。' }] }])], /上游回复：请说明需要修改哪张图/],
     ['拒绝', [{ type: 'response.refusal.delta', delta: '无法' }, { type: 'response.refusal.delta', delta: '执行此请求。' }, completed([])], /上游拒绝.*无法执行此请求/],
@@ -37,9 +45,10 @@ test('direct image sessions use the selected login, isolated turns and no agent 
     assert.equal(url, 'https://chatgpt.com/backend-api/codex/responses');
     assert.equal(options.headers.authorization, 'Bearer ' + token);
     assert.equal(options.headers['chatgpt-account-id'], 'test-account');
+    assert.equal(options.headers.version, '0.177.1');
     assert.equal(options.redirect, 'error');
     const body = JSON.parse(options.body);
-    assert.equal(body.model, 'test-model');
+    assert.equal(body.model, 'gpt-6.3-astra');
     assert.equal(body.tool_choice, 'required');
     assert.deepEqual(body.tools.map(tool => tool.type), ['image_generation']);
     assert.equal(body.input.length, 1);
@@ -54,6 +63,11 @@ test('direct image sessions use the selected login, isolated turns and no agent 
     }
     if (prompt === '额度') return new Response(null, { status: 429 });
     if (prompt === '中断') return new Response('data: [DONE]\n\n');
+    const rejection = rejections.find(([name]) => name === prompt);
+    if (rejection) {
+      const [, status, data] = rejection;
+      return typeof data === 'string' ? new Response(data, { status }) : Response.json(data, { status });
+    }
     const explanation = explanations.find(([name]) => name === prompt);
     if (explanation) return new Response(explanation[1].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
     const event = { type: 'response.output_item.done', item: { type: 'image_generation_call', result: bytes.toString('base64') } };
@@ -76,6 +90,7 @@ test('direct image sessions use the selected login, isolated turns and no agent 
   }
   assert.ok((await api('/status')).imageEngines.some(engine => engine.id === 'codex-direct'));
   const session = await api('/sessions/image', { engine: 'codex-direct' });
+  assert.equal(session.data.model, 'gpt-6.3-astra');
   const route = '/sessions/' + session.id;
   async function submit(text, state, artifactIds) {
     const input = { text, artifactIds, requestKey: randomUUID() };
@@ -111,6 +126,25 @@ test('direct image sessions use the selected login, isolated turns and no agent 
   const error = await api('/tasks/' + task.id + '/reconcile?sessionId=' + session.id, { requestKey: randomUUID() }, 409);
   assert.match(JSON.stringify(error), /本机没有收到完整图片/);
   assert.equal(inputs.length, 5);
+  const five = [], urls = [];
+  for (const background of ['red', 'gold', 'green', 'blue', 'purple']) {
+    const file = await sharp({ create: { width: 8, height: 8, channels: 3, background } }).png().toBuffer();
+    const response = await fetch(new URL('/api/agent' + route + '/attachments', app.url), {
+      method: 'POST', headers: { 'content-type': 'image/png', 'x-attachment-name': background + '.png' }, body: file,
+    });
+    assert.ok(response.ok);
+    five.push((await response.json()).id);
+    urls.push('data:image/png;base64,' + file.toString('base64'));
+  }
+  await submit('使用五张图', 'completed', five);
+  assert.deepEqual(inputs.at(-1).filter(part => part.type === 'input_image').map(part => part.image_url), urls);
+  for (const [prompt, , , expected] of rejections) {
+    const previous = inputs.length;
+    const detail = await submit(prompt, 'failed', five);
+    assert.equal(inputs.length, previous + 1);
+    assert.match(detail.turns.at(-1).data.error, expected);
+    assert.doesNotMatch(JSON.stringify(detail), /test-account|do-not-echo|data:image\/png;base64,abcd|请检查配置的 Codex 模型/);
+  }
   for (const [prompt, , expected] of explanations) {
     const detail = await submit(prompt, 'failed');
     assert.match(detail.turns.at(-1).data.error, expected);

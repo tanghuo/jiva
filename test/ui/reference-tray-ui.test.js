@@ -198,7 +198,7 @@ test("single image shortcut opens a focused draft and sends only its original on
   const imageCard = page.locator(`[data-element-id="${image.id}"]`);
   await imageCard.click({ button: "right" });
   const menu = page.getByRole("menu", { name: "内容菜单" });
-  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), ["复制图片", "用此图生图…", "放进资料篮", "标记为资料"]);
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), ["复制图片", "用此图生图…", "放进资料篮", "固定到书桌", "标记为资料"]);
   await page.keyboard.press("Escape");
   await imageCard.click();
   await page.locator(".wiki-original img").click({ button: "right" });

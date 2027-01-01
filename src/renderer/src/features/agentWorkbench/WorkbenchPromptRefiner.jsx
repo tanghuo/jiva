@@ -3,6 +3,7 @@ import { WandSparkles } from 'lucide-react';
 import { Button } from '../../ui/Button.jsx';
 import { DialogFrame } from '../../ui/ConfirmDialog.jsx';
 import { openSettings } from '../../openSettings.js';
+import { promptRefinerOptions } from './useWorkbenchModels.js';
 import { referenceOrder } from './workbenchPromptMixerState.js';
 import { promptRuleLimit } from '../../../../shared/domain/agentWorkbench/promptMixer.js';
 
@@ -16,7 +17,7 @@ const directions = [
   ['精简去重', '合并重复描述，保留具体要求，只精简措辞，不新增画面元素。'],
 ];
 
-function readPreference() {
+export function readRefinerPreference() {
   try {
     const choice = JSON.parse(localStorage.getItem(preferenceKey));
     if (choice && ['codex-cli', 'grok-build'].includes(choice.engine) && typeof choice.model === 'string')
@@ -25,28 +26,52 @@ function readPreference() {
   return null;
 }
 
-export default function WorkbenchPromptRefiner({ models, memory, draft, references, textarea, setText, disabled }) {
-  const [preference, setPreference] = useState(readPreference);
-  const [viewing, setViewing] = useState(null);
-  const { refinement: review, refinementFocus, customDirection } = useSyncExternalStore(memory.subscribe, memory.getSnapshot);
-  const direction = refinementFocus === 'custom' ? (customDirection.trim() || null) : refinementFocus;
-  const canRefine = !disabled && Boolean(draft.trim()) && direction !== null;
-  const choice = models.engines.some(({ id }) => id === preference?.engine) ? preference : null;
-  const defaultLabel = models.defaultModel?.model || (models.defaultModel?.engine === 'codex-cli' ? 'Codex 默认模型' : '工作台配置');
-  const engineDefaultLabel = engine => engine.label + ' 默认模型';
+export function useRefinerPreference(models) {
+  const [preference, setPreference] = useState(readRefinerPreference);
+  const choice = models?.engines.some(({ id }) => id === preference?.engine) ? preference : null;
+  function remember(next) {
+    setPreference(next);
+    try {
+      if (next) localStorage.setItem(preferenceKey, modelKey(next.engine, next.model));
+      else localStorage.removeItem(preferenceKey);
+    } catch { /* Keep the choice for this view. */ }
+  }
+  return { choice, setPreference: remember };
+}
+
+const defaultModelLabel = models => models.defaultModel?.model || (models.defaultModel?.engine === 'codex-cli' ? 'Codex 默认模型' : '工作台配置');
+const engineDefaultLabel = engine => engine.label + ' 默认模型';
+
+export function PromptModelSelect({ models, choice, setPreference, label, disabled, showSettings = false }) {
   function selectModel(event) {
     const value = event.target.value;
     if (value === 'settings') { openSettings('workbench'); return; }
     setPreference(value ? JSON.parse(value) : null);
-    try {
-      if (value) localStorage.setItem(preferenceKey, value);
-      else localStorage.removeItem(preferenceKey);
-    } catch { /* Keep the choice for this view. */ }
   }
+  return <select aria-label={label} disabled={disabled} value={choice ? modelKey(choice.engine, choice.model) : ''} onChange={selectModel}>
+    <option value="">默认 · {defaultModelLabel(models)}</option>
+    {models.engines.map(engine => {
+      const listed = models.catalog[engine.id]?.models;
+      const options = promptRefinerOptions(engine.id, listed);
+      if (engine.model && !options.has(engine.model)) options.set(engine.model, engine.model);
+      if (choice?.engine === engine.id && !options.has(choice.model)) options.set(choice.model, choice.model || engineDefaultLabel(engine));
+      if (!listed?.length && !engine.model) options.set('', engineDefaultLabel(engine));
+      return <optgroup key={engine.id} label={engine.label}>{Array.from(options, ([id, name]) =>
+        <option key={id} value={modelKey(engine.id, id)}>{name}</option>)}</optgroup>;
+    })}
+    {showSettings && <option value="settings">设置默认优化模型…</option>}
+  </select>;
+}
+
+export default function WorkbenchPromptRefiner({ models, choice, setPreference, memory, draft, references, textarea, setText, disabled }) {
+  const [viewing, setViewing] = useState(null);
+  const { refinement: review, refinementFocus, customDirection } = useSyncExternalStore(memory.subscribe, memory.getSnapshot);
+  const direction = refinementFocus === 'custom' ? (customDirection.trim() || null) : refinementFocus;
+  const canRefine = !disabled && Boolean(draft.trim()) && direction !== null;
   function refine() {
     if (!canRefine) return;
     const selection = choice || models.defaultModel;
-    const label = selection?.model || (choice ? engineDefaultLabel(models.engines.find(item => item.id === choice.engine)) : defaultLabel);
+    const label = selection?.model || (choice ? engineDefaultLabel(models.engines.find(item => item.id === choice.engine) ?? { label: choice.engine }) : defaultModelLabel(models));
     setViewing(null);
     void memory.refine(draft, references, choice ?? undefined, label, direction);
   }
@@ -74,18 +99,7 @@ export default function WorkbenchPromptRefiner({ models, memory, draft, referenc
       </select>
     </label>
     <label className="prompt-refine-option">优化模型
-      <select aria-label="优化模型" value={choice ? modelKey(choice.engine, choice.model) : ''} onChange={selectModel}>
-        <option value="">默认 · {defaultLabel}</option>
-        {models.engines.map(engine => {
-          const options = new Map((models.catalog[engine.id]?.models || []).map(item => [item.id, item.label || item.id]));
-          if (engine.model && !options.has(engine.model)) options.set(engine.model, engine.model);
-          if (choice?.engine === engine.id && !options.has(choice.model)) options.set(choice.model, choice.model || engineDefaultLabel(engine));
-          if (!options.size) options.set('', engineDefaultLabel(engine));
-          return <optgroup key={engine.id} label={engine.label}>{Array.from(options, ([id, label]) =>
-            <option key={id} value={modelKey(engine.id, id)}>{label}</option>)}</optgroup>;
-        })}
-        <option value="settings">设置默认优化模型…</option>
-      </select>
+      <PromptModelSelect label="优化模型" models={models} choice={choice} setPreference={setPreference} disabled={disabled} showSettings />
     </label>
     {failedCatalogs.length > 0 && <Button size="sm" variant="ghost" title={failedCatalogs.map(engine => engine.label + ' · ' + models.catalog[engine.id].error).join('\n')}
       onClick={() => failedCatalogs.forEach(engine => models.load(engine.id, true))}>重读优化模型</Button>}

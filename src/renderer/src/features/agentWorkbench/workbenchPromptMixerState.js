@@ -5,6 +5,10 @@ import { mixerReferencePreviews } from './workbenchAttachments.js';
 const poolEndpoint = '/api/agent/prompt-pool';
 export const referenceOrder = references => JSON.stringify(references.map(ref => ref.key));
 
+export function savePromptToLibrary({ choices, rules, prompt, referenceCount, source }) {
+  return request('/api/agent/prompt-library', { method: 'POST', body: JSON.stringify({ choices, rules, prompt, referenceCount, source }) });
+}
+
 // Each image draft owns its request and result, including when its dialog is unmounted.
 export function createPromptMixerMemory() {
   const listeners = new Set();
@@ -13,6 +17,7 @@ export function createPromptMixerMemory() {
     loaded: false, pool: starterPromptPool, choices: defaultMixerChoices, rules: '', avoid: true, mode: 'quick',
     running: null, unread: null, error: '', quick: null, story: null, recent: [], selectedBatch: false, refinement: null,
     refinementFocus: '', customDirection: '',
+    reverseTarget: null, reverseRules: '', autoIterate: true, guided: true, rounds: 3, reverse: null,
   };
   function update(patch) {
     state = { ...state, ...patch };
@@ -55,7 +60,10 @@ export function createPromptMixerMemory() {
     },
     restore(item) {
       const common = { choices: item.choices, rules: item.rules, unread: null, error: '', loaded: true };
-      if (item.kind === 'pool') {
+      if (item.source === 'reverse') {
+        update({ mode: 'reverse', reverse: { ...item, order: null, saved: true }, reverseRules: item.rules, autoIterate: false,
+          reverseTarget: null, unread: null, error: '', loaded: true });
+      } else if (item.kind === 'pool') {
         update({ ...common, mode: 'quick', pool: item, selectedBatch: true, quick: null });
       } else {
         const mode = item.kind === 'story' ? 'story' : 'quick';
@@ -78,15 +86,23 @@ export function createPromptMixerMemory() {
       controller.abort(); controller = null;
       update({ running: null });
     },
-    async generate(kind, references, previous) {
+    async generate(kind, references, previous, iteration) {
       if (controller) return;
       const current = new AbortController();
       controller = current;
       const { choices, rules, quick, pool } = state;
       const recent = history(previous), order = referenceOrder(references);
-      const mode = kind === 'story' ? 'story' : 'quick';
+      const mode = kind === 'pool' ? 'quick' : kind;
       update({ running: kind, unread: null, error: '' });
       try {
+        if (kind === 'reverse') {
+          const { reverseTarget, reverseRules } = state;
+          const [target] = await mixerReferencePreviews([reverseTarget], current.signal);
+          const answer = await request('/api/agent/prompt-reverse', { method: 'POST', signal: current.signal,
+            body: JSON.stringify({ target, referenceCount: references.length, rules: reverseRules, selection: iteration.selection, qwen: iteration.engine === 'comfyui-qwen' }) });
+          if (controller === current) update({ reverse: { ...answer, source: 'reverse', rules: reverseRules, order, referenceCount: references.length }, unread: mode });
+          return;
+        }
         const input = { choices, rules };
         if (kind === 'story') {
           input.recent = recent;

@@ -152,13 +152,13 @@ export async function startCodexAppServer(config, { cwd, onNotification = () => 
         let cursor;
         do {
           const page = await request("model/list", { limit: 100, includeHidden: false, ...(cursor && { cursor }) });
-          if (!Array.isArray(page.data)) throw new Error("Codex 返回了无效的模型列表");
-          for (const entry of page.data) if (!entry.hidden && typeof entry.model === "string") entries.set(entry.model, {
+          if (!Array.isArray(page?.data) || page.data.some(entry => typeof entry?.model !== "string" || !entry.model.trim())) throw new Error("Codex 返回了无效的模型列表");
+          for (const entry of page.data) if (!entry.hidden) entries.set(entry.model, {
             id: entry.model, label: entry.displayName || entry.model, isDefault: Boolean(entry.isDefault), defaultReasoningEffort: entry.defaultReasoningEffort || "",
             supportedReasoningEfforts: entry.supportedReasoningEfforts || [],
           });
           cursor = page.nextCursor;
-          if (cursor && (cursors.has(cursor) || cursors.size >= 9)) throw new Error("Codex 模型列表分页异常，请重新检测连接");
+          if (cursor != null && (typeof cursor !== "string" || cursors.has(cursor) || cursors.size >= 9)) throw new Error("Codex 模型列表分页异常，请重新检测连接");
           if (cursor) cursors.add(cursor);
         } while (cursor);
         return [...entries.values()];

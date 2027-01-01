@@ -55,6 +55,8 @@ test("album members stay out of library, skip AI jobs, trash with album, and par
 
   const imagesOnly = wiki.list({ scope: "library", kind: "image" });
   assert.equal(imagesOnly.pagination.total, 0);
+  assert.equal(wiki.listSpaces().find(space => space.id === album.spaceId).elementCount, library.pagination.total,
+    "the workbench counts one visible album, not its individual pictures");
 
   const detail = wiki.albumItems(album.id);
   assert.equal(detail.items.length, 2);
@@ -96,4 +98,30 @@ test("space move carries album members together", async (t) => {
   assert.equal(after.spaceId, target.id);
   const memberSpace = db.prepare("SELECT space_id AS id FROM elements WHERE id IN (SELECT image_id FROM album_items WHERE album_id=?)").get(album.id).id;
   assert.equal(memberSpace, target.id);
+});
+
+test("a mismatched album membership blocks trash, restore, purge and move in both spaces", t => {
+  const db = initDb(":memory:");
+  t.after(() => db.close());
+  const repo = createElementRepository(db);
+  const wiki = createElementService(repo);
+  const album = wiki.createAlbum({ title: "旅行", tags: [] });
+  const other = wiki.createSpace({ name: "工作", color: "#5F7A6A" });
+  const member = Number(db.prepare("INSERT INTO elements(kind,body,created_at,updated_at,space_id) VALUES(2,'','now','now',?)")
+    .run(album.spaceId).lastInsertRowid);
+  db.prepare("INSERT INTO album_items(album_id,image_id,position) VALUES(?,?,0)").run(album.id, member);
+  // Simulate an inconsistent legacy import without changing the membership.
+  db.prepare("UPDATE elements SET space_id=? WHERE id=?").run(other.id, member);
+  const conflict = error => error.statusCode === 409 && /空间/.test(error.message);
+  assert.throws(() => wiki.trash(album.id, album.spaceId), conflict);
+  assert.throws(() => wiki.trash(member, other.id), conflict);
+  assert.throws(() => wiki.moveElements(album.spaceId, { ids: [album.id], targetSpaceId: other.id }), conflict);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM elements WHERE deleted_at IS NOT NULL").get().n, 0);
+  db.prepare("UPDATE elements SET deleted_at='now' WHERE id IN (?,?)").run(album.id, member);
+  for (const [id, spaceId] of [[album.id, album.spaceId], [member, other.id]]) {
+    assert.throws(() => wiki.restore(id, spaceId), conflict);
+    assert.throws(() => repo.purge(id, spaceId), conflict);
+  }
+  assert.equal(db.prepare("SELECT count(*) AS n FROM elements WHERE deleted_at IS NOT NULL").get().n, 2);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM album_items").get().n, 1);
 });

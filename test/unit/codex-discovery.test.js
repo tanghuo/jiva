@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { resolveCodexCommand } from "../../src/agent/executors/codexCommand.js";
@@ -42,14 +42,36 @@ test("Codex discovery honors overrides, PATH and Windows installations", async (
   assert.equal((await resolveCodexCommand(config())).path, fromPath);
 
   const npmEntry = await file("roaming/npm/node_modules/@openai/codex/bin/codex.js");
+  const desktop = "local/OpenAI/Codex/bin";
+  const older = await file(`${desktop}/ffffffffffffffff/codex.exe`);
+  await utimes(older, 100, 100);
+  const current = await file(`${desktop}/1111111111111111/codex.exe`);
+  await file(`${desktop}/2222222222222222/rg.exe`);
+  const directory = path.dirname(await file(`${desktop}/4444444444444444/codex.exe/invalid`));
+  await file(`${desktop}/unrelated/codex.exe`);
   assert.equal((await resolveCodexCommand(config())).path, fromPath);
+  assert.equal((await resolveCodexCommand(config(older))).path, older);
+  const expired = path.join(root, desktop, "3333333333333333/codex.exe");
+  assert.equal((await resolveCodexCommand(config(expired))).path, current);
+  await assert.rejects(resolveCodexCommand(config(directory)), { code: "NOT_INSTALLED" });
+  await assert.rejects(resolveCodexCommand(config(path.join(root, "other/3333333333333333/codex.exe"))), { code: "NOT_INSTALLED" });
   await rm(fromPath);
   assert.equal((await resolveCodexCommand(config())).path, npmEntry);
   await rm(npmEntry);
+  assert.equal((await resolveCodexCommand(config())).path, current);
+
+  // An update can replace the desktop build while Jiva is still running.
+  await rm(current);
+  const replacement = await file(`${desktop}/0000000000000000/codex.exe`);
+  assert.equal((await resolveCodexCommand(config())).path, replacement);
+  assert.equal((await resolveCodexCommand(config(current))).path, replacement);
+  await rm(older);
+  await rm(replacement);
 
   await file("local/Programs/OpenAI.Codex_26.9.0.0_x64/app/resources/codex.exe");
   const latest = await file("local/Programs/OpenAI.Codex_26.10.0.0_x64/app/resources/codex.exe");
   assert.equal((await resolveCodexCommand(config())).path, latest);
+  await assert.rejects(resolveCodexCommand(config(expired)), { code: "NOT_INSTALLED" });
   await rm(path.join(root, "local"), { recursive: true });
   const store = await file("programs/WindowsApps/OpenAI.Codex_26.10.0.0_x64__publisher/app/resources/codex.exe");
   assert.equal((await resolveCodexCommand(config())).path, store);

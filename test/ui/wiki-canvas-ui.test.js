@@ -433,7 +433,7 @@ test("Canvas selection preserves manual zoom on desktop and phone", options, asy
   }
 });
 
-test("Canvas keeps newly created relation text after a failed connection and retries without duplicating it", options, async (t) => {
+test("Canvas keeps the input without an orphan after a failed connection and retries without duplicating it", options, async (t) => {
   const { page, request, create, openCanvas } = await setup(t);
   await create("关联起点");
   await openCanvas();
@@ -446,6 +446,8 @@ test("Canvas keeps newly created relation text after a failed connection and ret
   await picker.getByLabel("文字", { exact: true }).fill("新关联文字");
   await picker.getByRole("button", { name: "保存并关联", exact: true }).click();
   await picker.getByText("关联暂时失败", { exact: true }).waitFor();
+  assert.equal((await (await request("api/elements")).json()).pagination.total, 1);
+  assert.equal(await picker.getByLabel("文字", { exact: true }).inputValue(), "新关联文字");
   await picker.getByRole("button", { name: "重试关联", exact: true }).click();
   await picker.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelector(".canvas-footer")?.textContent.includes("2 条内容 · 1 条关联"));

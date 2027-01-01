@@ -1,0 +1,68 @@
+import readline from 'node:readline';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+
+const sessionId = randomUUID(), pending = new Map();
+const send = data => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...data }) + '\n');
+const update = (id, status, details, session = sessionId) => send({ method: 'session/update',
+  params: { sessionId: session, update: { sessionUpdate: 'tool_call_update', toolCallId: id, status, ...details } } });
+const ask = (call, session = sessionId, once = true) => new Promise(resolve => {
+  const id = randomUUID();
+  pending.set(id, resolve);
+  const options = [{ kind: 'allow_always', optionId: 'always' }, { kind: 'reject_once', optionId: 'deny' }];
+  if (once) options.push({ kind: 'allow_once', optionId: 'once' });
+  send({ method: 'session/request_permission', id, params: { sessionId: session, toolCall: call, options } });
+});
+
+readline.createInterface({ input: process.stdin }).on('line', async line => {
+  const { id, method, params, result } = JSON.parse(line);
+  if (!method) { pending.get(id)(result?.outcome?.optionId); pending.delete(id); return; }
+  const reply = result => send({ id, result });
+  if (method === 'initialize') return reply({ protocolVersion: 1, agentInfo: { name: 'antigravity-acp', version: '1.4.5' } });
+  if (method === 'session/new') {
+    assert.deepEqual(params.mcpServers, []);
+    assert.equal(params.cwd, process.cwd());
+    return reply({ sessionId, configOptions: [{ id: 'mode', currentValue: 'default' }] });
+  }
+  assert.equal(method, 'session/prompt');
+  assert.equal(params.sessionId, sessionId);
+  const lines = params.prompt[0].text.split('\n');
+  const { imageRequest } = JSON.parse(lines.at(-1));
+  const paths = JSON.parse(lines.find(line => line.startsWith('Set ImagePaths'))?.split('first: ')[1] || '[]');
+  const images = [];
+  for (const file of paths) {
+    assert.equal(path.dirname(file), process.cwd());
+    images.push(await readFile(file, 'base64'));
+  }
+  await writeFile('input.json', JSON.stringify({ imageRequest, images }), { flag: 'wx' });
+  const rawInput = { Prompt: imageRequest, ImageName: 'test_image', ...(paths.length && { ImagePaths: paths }) };
+  const call = { toolCallId: 'generate', kind: 'other', status: 'pending', title: 'Run generate_image?', rawInput };
+  const done = () => reply({ stopReason: 'end_turn' });
+  assert.equal(await ask({ ...call, title: 'Run run_command?' }), undefined);
+  assert.equal(await ask(call, 'foreign'), undefined);
+  assert.equal(await ask(call, sessionId, false), undefined);
+  assert.equal(await ask({ ...call, rawInput: { ...rawInput, ImagePaths: ['C:/other.jpg'] } }), undefined);
+  if (imageRequest === 'deny') return done();
+  if (paths.length > 1) assert.equal(await ask({ ...call, rawInput: { ...rawInput, ImagePaths: [...paths].reverse() } }), undefined);
+  assert.equal(await ask(call), 'once');
+  assert.equal(await ask({ ...call, toolCallId: 'duplicate' }), undefined);
+  if (imageRequest === 'hang') return;
+  if (imageRequest === 'failed') {
+    update('generate', 'failed', { rawOutput: 'private-provider-message' });
+    return done();
+  }
+  const data = await readFile(path.join(import.meta.dirname, 'result.jpeg'), 'base64');
+  const content = [{ type: 'content', content: { type: 'image', data, mimeType: 'image/jpeg' } }];
+  update('generate', 'completed', { content }, 'foreign');
+  update('other', 'completed', { content });
+  if (imageRequest === 'interrupted') {
+    update('generate', 'completed', { rawOutput: { imagePath: path.join(import.meta.dirname, 'result.jpeg') } });
+    return send({ id, error: { code: -32001, message: 'private-provider-message' } });
+  }
+  update('generate', 'completed', { content });
+  if (imageRequest === 'no-reply') return;
+  if (imageRequest === 'lost-reply') return send({ id, error: { code: -32001, message: 'private-provider-message' } });
+  done();
+});

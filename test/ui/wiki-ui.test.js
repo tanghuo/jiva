@@ -66,15 +66,13 @@ test("material actions, batch editing and remembered filtering work across categ
   await card(a.id).click({ button: "right" });
   await page.getByRole("menuitem", { name: "标记为资料", exact: true }).click();
   await card(a.id).locator(".wiki-card-note-kind").filter({ hasText: "资料" }).waitFor();
-  await openViewMenu(page);
-  await page.getByRole("checkbox", { name: "仅看资料", exact: true }).check();
+  const materialOnly = page.getByRole("checkbox", { name: "仅看资料", exact: true });
+  await materialOnly.check();
   await card(b.id).waitFor({ state: "detached" });
   await page.getByRole("complementary", { name: "内容导航" }).getByRole("button", { name: "文字", exact: true }).click();
-  await openViewMenu(page);
-  assert.equal(await page.getByRole("checkbox", { name: "仅看资料", exact: true }).isChecked(), true);
+  assert.equal(await materialOnly.isChecked(), true);
   await page.reload();
-  await openViewMenu(page);
-  assert.equal(await page.getByRole("checkbox", { name: "仅看资料", exact: true }).isChecked(), true);
+  assert.equal(await materialOnly.isChecked(), true);
   await card(a.id).locator(".wiki-card-open").click();
   const detail = page.getByRole("region", { name: "内容详情", exact: true });
   await openDetailMenu(page);
@@ -82,8 +80,7 @@ test("material actions, batch editing and remembered filtering work across categ
   await page.getByRole("status").filter({ hasText: "已取消资料标记" }).waitFor();
   await detail.getByRole("button", { name: "返回", exact: true }).click();
   await card(a.id).waitFor({ state: "detached" });
-  await openViewMenu(page);
-  await page.getByRole("checkbox", { name: "仅看资料", exact: true }).uncheck();
+  await materialOnly.uncheck();
   await page.getByLabel("更多操作", { exact: true }).click();
   await page.getByRole("button", { name: "批量管理", exact: true }).click();
   const batch = page.getByRole("region", { name: "批量管理", exact: true });
@@ -121,7 +118,6 @@ test("new mixed content can be saved as materials without changing the category 
   const result = await (await fetch(new URL("api/elements?material=1", app.url))).json();
   assert.equal(result.pagination.total, 3);
   assert.deepEqual(new Set(result.elements.map((element) => element.kind)), new Set(["image", "text", "video"]));
-  await openViewMenu(page);
   await page.getByRole("checkbox", { name: "仅看资料", exact: true }).check();
   await page.locator(".wiki-card.has-material").nth(2).waitFor();
   if (process.env.MATERIAL_SCREENSHOT) await page.screenshot({ path: process.env.MATERIAL_SCREENSHOT, fullPage: true });
@@ -668,7 +664,7 @@ test("main search requests semantic matches and displays keyword fallback", opti
   const input = page.getByRole("textbox", { name: "搜索内容", exact: true });
   await input.fill("海");
   await input.fill("海边女生");
-  await page.getByText("当前仅匹配文字、文件名和已有图片描述：语义检索未启用", { exact: true }).waitFor();
+  await page.getByText("按文字、标签、文件名和已有图片描述匹配 · 语义检索未启用", { exact: true }).waitFor();
   await page.getByText("1 条内容", { exact: true }).waitFor();
   assert.equal(searches.length, 1);
   assert.equal(searches[0].searchParams.get("semantic"), "1");
@@ -918,7 +914,7 @@ test("Card tags remain overlays, obey hover and keyboard focus, persist, and sta
     assert.equal(await tags.first().evaluate((node) => getComputedStyle(node).opacity), "1");
     assert.equal(await tags.last().evaluate((node) => getComputedStyle(node).opacity), "0");
     await page.mouse.move(0, 0);
-    await cards.last().getByRole("button").focus();
+    await cards.last().getByRole("button", { name: /^打开内容：/ }).focus();
     assert.equal(await tags.last().evaluate((node) => getComputedStyle(node).opacity), "1");
     assert.equal(await tags.first().evaluate((node) => getComputedStyle(node).opacity), "0");
     await page.getByLabel("搜索内容", { exact: true }).focus();
@@ -1057,7 +1053,7 @@ test("Content views retain selection and preference while masonry fits mixed ima
   await cards.last().scrollIntoViewIfNeeded();
   const previousScroll = await page.evaluate(() => scrollY);
   assert.ok(previousScroll > 0);
-  await cards.last().getByRole("button").click();
+  await cards.last().getByRole("button", { name: /^打开内容：/ }).click();
   await page.getByRole("region", { name: "内容详情", exact: true }).waitFor();
   await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.waitForFunction((expected) => Math.abs(scrollY - expected) < 5, previousScroll);
@@ -1264,6 +1260,7 @@ test("Trash supports selected permanent deletion, cancellation and clearing outs
   for (const item of [first, second]) await fetch(new URL(`api/elements/${item.id}`, app.url), { method: "DELETE" });
   await page.getByRole("complementary", { name: "内容导航" }).getByRole("button", { name: "回收站", exact: true }).click();
   await page.getByText("2 条内容", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("checkbox", { name: "仅看资料", exact: true }).count(), 0);
   await page.getByLabel("更多操作", { exact: true }).click();
   await page.getByRole("button", { name: "批量管理", exact: true }).click();
   await page.getByRole("button", { name: "选择内容：删除这一条", exact: true }).click();
@@ -1835,7 +1832,7 @@ test("Wiki UI completes image/text association, copy, edit, navigation, detach a
   await page.getByRole("main", { name: "Agent 工作台", exact: true }).waitFor();
 });
 
-test("Wiki retains created text after relation failure, retries once, and shares a person across two images", options, async (t) => {
+test("Wiki retains the draft without creating an orphan after relation failure, retries once, and shares a person across two images", options, async (t) => {
   const { page, app, create } = await setup(t);
   const a = await create("关联入口");
   await page.reload();
@@ -1851,6 +1848,8 @@ test("Wiki retains created text after relation failure, retries once, and shares
   await picker.getByLabel("文字", { exact: true }).fill("人物 B");
   await picker.getByRole("button", { name: "保存并关联", exact: true }).click();
   await picker.getByText("模拟关联失败", { exact: true }).waitFor();
+  assert.equal((await (await fetch(new URL("api/elements", app.url))).json()).pagination.total, 1);
+  assert.equal(await picker.getByLabel("文字", { exact: true }).inputValue(), "人物 B");
   await picker.getByRole("button", { name: "重试关联", exact: true }).click();
   await picker.waitFor({ state: "hidden" });
   const data = await (await fetch(new URL("api/elements", app.url))).json();
@@ -1984,7 +1983,7 @@ test("Detail tag shortcut saves only tags and allows cancelling changes", option
   await dialog.getByLabel("标签", { exact: true }).fill("参考, 灵感");
   const patch = page.waitForRequest((req) => req.method() === "PATCH");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
-  assert.deepEqual((await patch).postDataJSON(), { tags: ["参考", "灵感"] });
+  assert.deepEqual((await patch).postDataJSON(), { tags: ["参考", "灵感"], base: { tags: [] } });
   await dialog.waitFor({ state: "hidden" });
   await page.locator(".wiki-detail-tags").getByText("灵感", { exact: true }).waitFor();
   const saved = await (await fetch(new URL(`api/elements/${element.id}`, app.url))).json();
@@ -2215,4 +2214,49 @@ test("Markdown file import reports oversized and invalid UTF-8 files without sav
   await dialog.getByRole("button", { name: "移除待保存内容 1", exact: true }).click();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
+});
+
+test("Library reveals thumbnails that finished loading in another workspace", options, async (t) => {
+  const { page, app } = await setup(t);
+  const bytes = await sharp({ create: { width: 601, height: 900, channels: 3, background: "#53767c" } }).png().toBuffer();
+  await fetch(new URL("api/images", app.url), { method: "POST", headers: { "x-file-name": "late.png" }, body: bytes });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  await page.route("**/thumbnail?*", async route => { await pending; await route.continue(); });
+  await page.reload();
+  const image = page.locator(".wiki-card.is-image img");
+  await image.waitFor({ state: "attached" });
+  await page.goto(app.url + "#workbench");
+  await page.getByLabel("任务内容").waitFor();
+  release();
+  await image.evaluate(node => node.decode());
+  await page.goto(app.url + "#wiki");
+  await image.waitFor();
+  await page.locator(".wiki-card.is-image.is-loading").waitFor({ state: "hidden" });
+  assert.ok(await image.evaluate(node => node.naturalWidth > 0));
+});
+
+test("Local data settings show the active directory, copy only on request and fit a narrow window", options, async t => {
+  const { page, app } = await setup(t);
+  let reads = 0;
+  page.on("request", request => { if (new URL(request.url()).pathname === "/api/instance") reads++; });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "设置分类" });
+  await nav.getByRole("button", { name: /数据与备份/ }).waitFor();
+  assert.equal(reads, 0);
+  await nav.getByRole("button", { name: /数据与备份/ }).click();
+  const section = page.locator("#settings-storage");
+  await section.getByText(app.dataDir, { exact: true }).waitFor();
+  assert.equal(reads, 1);
+  assert.equal(await page.evaluate(() => window.copiedText), undefined);
+  await section.getByRole("button", { name: "复制路径" }).click();
+  await section.getByText("已复制目录路径").waitFor();
+  assert.equal(await page.evaluate(() => window.copiedText), app.dataDir);
+  await section.locator("summary").click();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await section.getByText(/保留原件与副本/).waitFor();
+  for (const locator of [section, page.locator(".settings-dialog"), page.locator(".settings-content")]) {
+    assert.ok(await locator.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  }
 });

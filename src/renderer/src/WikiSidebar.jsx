@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Bot, ChevronDown, FileText, FlaskConical, ImageIcon, Images, Video, Layers, Menu, MoreHorizontal, Network, Trash2, Share2, Workflow, FolderGit2, X } from "lucide-react";
+import { BookOpenText, Bot, ChevronDown, FileText, FlaskConical, ImageIcon, Images, Video, Layers, Menu, MoreHorizontal, Network, Trash2, Share2, Workflow, FolderGit2, X } from "lucide-react";
 import SpaceSwitcher from "./SpaceSwitcher.jsx";
 
 // Content sections shown under 「我的内容」. The trash sits at the bottom of the sidebar.
@@ -45,6 +45,8 @@ export default function WikiSidebar({
     <nav className="wiki-sidebar-nav" ref={nav} aria-label="页面" onClick={(event) => {
       if (event.target.closest(".nav-item:not(.wiki-sidebar-more-toggle)") && !busy) setUtilitiesOpen(false);
     }}>
+      {!readOnly && local && <a className={`nav-item wiki-desk-entry ${activeTab === "desk" ? "active" : ""}`} href="#desk"
+        aria-current={activeTab === "desk" ? "page" : undefined} aria-disabled={busy} onClick={guard}><BookOpenText size={18} /><span>我的书桌</span></a>}
       {!readOnly && local && <a className={`nav-item wiki-agent-entry ${activeTab === "workbench" ? "active" : ""}`} href="#workbench" aria-label="Agent 工作台" aria-current={activeTab === "workbench" ? "page" : undefined} aria-disabled={busy} onClick={guard}><Bot size={20} /><span>Agent 工作台</span></a>}
       <div className={`wiki-sidebar-space-content ${contentFading ? "is-fading" : ""}`}>
         <div className="wiki-sidebar-heading">我的内容</div>

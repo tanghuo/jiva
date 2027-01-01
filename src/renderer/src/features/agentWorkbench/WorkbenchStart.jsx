@@ -1,9 +1,10 @@
 import { useRef } from 'react';
-import { ArrowUp, ListChecks, NotebookPen, Paperclip, Plus, TextSearch } from 'lucide-react';
+import { ArrowUp, BookmarkPlus, LibraryBig, ListChecks, NotebookPen, Paperclip, Plus, TextSearch } from 'lucide-react';
 import WorkbenchModelPicker from './WorkbenchModelPicker.jsx';
 import WorkbenchProjectPicker from './WorkbenchProjectPicker.jsx';
 import WorkbenchApprovalPicker from './WorkbenchApprovalPicker.jsx';
 import WorkbenchLibraryPicker from './WorkbenchLibraryPicker.jsx';
+import { maxElementBody } from '../../../../shared/domain/elements.js';
 import { usesImageTask } from '../../../../shared/domain/agentWorkbench/contracts.js';
 import useWorkbenchTextarea from './useWorkbenchTextarea.js';
 import { maxWorkbenchAttachments, maxImageConversationReferences, imageReferenceLimit, attachmentEvents, attachmentKind } from './workbenchAttachments.js';
@@ -12,7 +13,7 @@ import { Segmented } from '../../ui/Tabs.jsx';
 import Landscape from '../../ui/Landscape.jsx';
 import { clipboardMedia } from '../../contentDrafts.js';
 import WorkbenchReferenceImage from './WorkbenchReferenceImage.jsx';
-import WorkbenchImageEngine from './WorkbenchImageEngine.jsx';
+import WorkbenchImageEngine, { GeminiImageHint, imageEngineOptions } from './WorkbenchImageEngine.jsx';
 
 const starters = [
   { icon: TextSearch, label: '提炼要点', prompt: '请提炼以下资料的核心观点，列出关键证据和仍需核实的地方。\n\n' },
@@ -20,28 +21,39 @@ const starters = [
   { icon: ListChecks, label: '拆解任务', prompt: '请把下面的目标拆成可执行的步骤，标明优先级和每一步的完成标准。\n\n' },
 ];
 
-export function FirstContent({ onAdd, busy }) {
-  if (!onAdd) return null;
-  return <button type="button" className="workbench-first-content" disabled={busy}
-    title="点击添加，或将文件拖入、粘贴到这里" onClick={() => onAdd({})}
-    onPaste={event => {
-      const files = clipboardMedia(event.clipboardData), text = event.clipboardData.getData('text/plain');
-      if (files.length || text) { event.preventDefault(); onAdd({ files, text }); }
-    }}
-    onDragOver={event => event.preventDefault()} onDrop={event => {
-      event.preventDefault();
-      const entries = Array.from(event.dataTransfer.items || []).map(item => item.webkitGetAsEntry?.()).filter(Boolean);
-      onAdd({ files: [...event.dataTransfer.files], directories: entries.some(item => item.isDirectory) ? entries : [], text: event.dataTransfer.getData('text/plain') });
-    }}><Plus size={16} />添加第一份资料</button>;
+export function CreateContent({ space, onAdd, busy, text = '', hasAttachments = false }) {
+  if (!space) return null;
+  const hasText = Boolean(text.trim()), tooLong = hasText && text.length > maxElementBody;
+  const label = hasText ? (hasAttachments ? '仅存文字' : '存为笔记') : space.elementCount ? '添加内容' : '添加第一份资料';
+  const title = hasText ? '将文字带入笔记编辑器，保留当前任务草稿' : '点击添加，或将文件拖入、粘贴到这里';
+  return <>
+    <button type="button" className="workbench-create-content" disabled={busy || tooLong}
+      title={tooLong ? `单篇笔记最多 ${maxElementBody} 字` : title} onClick={() => onAdd(hasText ? { text, preview: false } : {})}
+      onPaste={event => {
+        const files = clipboardMedia(event.clipboardData), text = event.clipboardData.getData('text/plain');
+        if (files.length || text) { event.preventDefault(); onAdd({ files, text }); }
+      }}
+      onDragOver={event => event.preventDefault()} onDrop={event => {
+        event.preventDefault();
+        const entries = Array.from(event.dataTransfer.items || []).map(item => item.webkitGetAsEntry?.()).filter(Boolean);
+        onAdd({ files: [...event.dataTransfer.files], directories: entries.some(item => item.isDirectory) ? entries : [], text: event.dataTransfer.getData('text/plain') });
+      }}>{hasText ? <BookmarkPlus size={16} /> : <Plus size={16} />}{label}</button>
+    {tooLong && <small role="status" className="workbench-note-limit">
+      单篇笔记最多 {maxElementBody} 字，当前超出 {text.length - maxElementBody} 字。请分段保存。
+    </small>}
+  </>;
 }
 
-export default function WorkbenchStart({ parameterControl, refinerModels, mixerMemory, firstContent, spaceId, addLibraryImages, imageConversation, imageEngine, imageEngines, selectImageEngine, settings, change, projects, engines, models, modelState, retryModels, text, setText, busy, create, createProject, selectEngine, loadModels, connectAntigravity, files, addFiles, removeFile }) {
+export default function WorkbenchStart({ parameterControl, refinerModels, mixerMemory, onCreateContent, currentSpace, addLibraryImages, imageConversation, imageEngine, imageEngines, selectImageEngine, settings, change, projects, engines, models, modelState, retryModels, text, setText, busy, create, createProject, selectEngine, loadModels, connectAntigravity, files, addFiles, removeFile }) {
+  const spaceId = currentSpace?.id;
   const { kind, projectId, projectName, engine, model, effort, nativeReadAccepted } = settings;
   const form = useRef(null), fileInput = useRef(null);
   const { ref: textarea, element } = useWorkbenchTextarea(text);
   const qwen = imageConversation && imageEngine === 'comfyui-qwen';
-  const ready = !busy && text.trim() && (imageConversation || model) && (!qwen || files.length > 0);
+  const gemini = imageConversation && imageEngine === 'antigravity-image';
+  const ready = !busy && text.trim() && (imageConversation || model) && (!qwen || files.length > 0) && !(gemini && modelState?.authRequired);
   const attachmentLimit = imageConversation ? imageReferenceLimit(imageEngine) : maxWorkbenchAttachments;
+  const imageOptions = imageConversation && imageEngineOptions(imageEngines, files.length);
   const sendLabel = imageConversation && usesImageTask(imageEngine) ? (qwen || files.length ? '修改图片' : '生成图片') : '发送';
   const needsModel = !imageConversation && !model;
   const modelHint = modelState?.loading ? '正在读取模型…' : modelState?.error ? '模型暂不可用，打开模型菜单可重试或切换引擎。' : '请选择模型后发送。';
@@ -71,11 +83,9 @@ export default function WorkbenchStart({ parameterControl, refinerModels, mixerM
         <button type="button" className="icon-only" aria-label={attachmentLabel} title={imageConversation ? attachmentLabel : '添加图片、文本、代码或 PDF'} disabled={busy || files.length >= attachmentLimit} onClick={() => fileInput.current?.click()}>{imageConversation ? <Plus size={19} /> : <Paperclip size={18} />}</button>
         <input ref={fileInput} aria-label="选择附件文件" hidden type="file" multiple accept={imageConversation ? 'image/png,image/jpeg,image/webp' : undefined} disabled={busy || files.length >= attachmentLimit} onChange={event => { const files = [...event.target.files]; event.target.value = ''; if (files.length) addFiles(files); }} />
         {imageConversation && <Segmented className="workbench-image-engines" label="生图引擎" value={imageEngine} onChange={selectImageEngine}
-          disabled={busy} items={imageEngines.map(engine => {
-            const limit = imageReferenceLimit(engine.id);
-            const disabled = files.length > limit;
-            return { value: engine.id, label: <WorkbenchImageEngine engine={engine.id} label={engine.label} compact />, ariaLabel: engine.label, disabled, title: disabled ? `${engine.label} 最多支持 ${limit} 张参考图` : engine.label };
-          })} />}
+          disabled={busy} items={imageOptions.map(({ id, label, disabled, title }) => ({
+            value: id, label: <WorkbenchImageEngine engine={id} label={label} compact />, ariaLabel: label, disabled, title,
+          }))} />}
         {qwen && parameterControl}
         {!imageConversation && <>
           <WorkbenchProjectPicker projects={projects} kind={kind} projectId={projectId} projectName={projectName} busy={busy} engine={engine} nativeReadAccepted={nativeReadAccepted} onAcceptNative={value => change({ nativeReadAccepted: value })} onSelect={project => change({ kind: 'project', projectId: project.id, projectPath: project.path, projectName: project.name })} onClear={() => change({ kind: 'scratch', projectId: null, projectPath: '', projectName: '' })} onCreate={createProject} />
@@ -84,9 +94,12 @@ export default function WorkbenchStart({ parameterControl, refinerModels, mixerM
         </>}
         <Button variant="primary" type="submit" aria-label={sendLabel} title={qwen && !files.length ? '先添加参考图' : !text.trim() ? '先填写任务内容' : needsModel ? modelHint : sendLabel} disabled={!ready} className="icon-only workbench-launch-send"><ArrowUp size={19} /></Button>
       </div>
+      {gemini && <GeminiImageHint account={modelState} connect={connectAntigravity} busy={busy} />}
     </form>
     {imageConversation && <aside className="workbench-start-library" aria-label="生图素材">
       <WorkbenchLibraryPicker key={spaceId} spaceId={spaceId} textarea={element} draft={text} setText={setText} disabled={busy}
+        iteration={{ engine: imageEngine, imageOptions, selectImageEngine,
+          needsLogin: gemini && modelState?.authRequired, start: iteration => create({ iteration }) }}
         references={files} refinerModels={refinerModels} mixerMemory={mixerMemory} remaining={attachmentLimit - files.length} attachedIds={files.map(item => item.imageId)} onImages={addLibraryImages} />
     </aside>}
     {!imageConversation && <div className="workbench-start-actions">
@@ -97,7 +110,15 @@ export default function WorkbenchStart({ parameterControl, refinerModels, mixerM
             element.current?.focus();
           }}><Icon size={15} aria-hidden="true" />{label}</button>)}
       </div> : <span className="workbench-send-hint">Enter 发送 · Shift + Enter 换行</span>}
-      <FirstContent onAdd={firstContent} busy={busy} />
+    </div>}
+    {!imageConversation && currentSpace && <div className="workbench-chat-library" role="group" aria-label="本地资料">
+      <div className="workbench-chat-space" title={currentSpace.name}>
+        <LibraryBig size={17} aria-hidden="true" /><span>{currentSpace.name}</span>
+        <small>{currentSpace.elementCount ? `${currentSpace.elementCount} 项内容` : '本地保存笔记、图片和视频'}</small>
+      </div>
+      {currentSpace.elementCount > 0 && <WorkbenchLibraryPicker chat key={spaceId} spaceId={spaceId} textarea={element} setText={setText}
+        disabled={busy} remaining={attachmentLimit - files.length} attachedIds={files.map(item => item.imageId)} onImages={addLibraryImages} />}
+      <CreateContent space={currentSpace} onAdd={onCreateContent} busy={busy} text={text} hasAttachments={files.length > 0} />
     </div>}
     {needsModel && text.trim() && <p className="workbench-muted" role="status">{modelHint}</p>}
     {qwen && <p className="workbench-muted">添加 1–6 张参考图，按顺序用 &lt;image1&gt;、&lt;image2&gt; 指定每张图的用途。由 ComfyUI 生成。</p>}

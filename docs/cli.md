@@ -81,6 +81,17 @@ API 返回的数据基本保持原样：列表包含 `pagination`；下载成功
 
 ## 内容读写
 
+先运行 `spaces list` 确认空间 ID。支持 `--space-id` 的命令在省略参数时使用默认空间，与桌面当前选中的空间无关。可通过各命令的 `--help` 查询参数。
+
+```powershell
+node src/cli/main.js spaces list
+node src/cli/main.js elements list --space-id 2 --untagged
+node src/cli/main.js elements add-tags --space-id 2 --ids 123,456 --tag "资料" --tag "阅读"
+node src/cli/main.js tags list --space-id 2
+```
+
+`elements add-tags` 保留原有标签，按主标签去重。一次接受 1 到 100 个内容 ID。如果任一项不在指定空间、被删除或合并后超过标签上限，整批回滚。查找未加标签的内容用 `--untagged`，它与 `--tag` 互斥。
+
 ```powershell
 node src/cli/main.js elements list --kind text --tag "资料" --page 1 --page-size 20
 node src/cli/main.js elements get 123
@@ -198,7 +209,7 @@ node src/cli/main.js elements restore 123
 node src/cli/main.js trash purge --ids 123,456 --yes
 ```
 
-移入回收站可恢复。永久删除只作用于回收站，必须提供 `--yes` 以及 `--ids` 或 `--all` 中的一项。`--all` 删除所有分页和筛选外的回收站内容。普通内容读取不包含回收站条目，查看回收站用列表命令。
+移入回收站可恢复。永久删除只作用于回收站，必须提供 `--yes` 以及 `--ids` 或 `--all` 中的一项。`--all` 会清空指定空间全部分页和筛选外的回收站内容。先用 `elements list --scope trash --space-id 2` 核对范围，再对同一空间执行清理。省略 `--space-id` 时清理默认空间。普通内容读取不包含回收站条目，查看回收站用列表命令。
 
 部分删除或媒体文件清理失败时退出码为 1、错误码为 `PARTIAL_FAILURE`，`error.details` 保留 `deleted`、`failed`、`cleanupFailed`。`cleanupFailed` 表示记录已删除、文件清理失败；不能把它当成仍可恢复的记录。后续按 README 的离线文件检查流程清理。
 

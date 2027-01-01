@@ -1,5 +1,7 @@
 import { httpError, json, text, readJson, serveStatic } from "./http.js";
 import { handleElementRoute } from "./elementRoutes.js";
+import { handleNoteExport } from "./noteExportRoute.js";
+import { handleDeskRoute } from "./deskRoutes.js";
 import { handleSpaceRoute } from "./spaceRoutes.js";
 import { handleOrganizationRoute } from "./organizationRoutes.js";
 import { handleVideoAnalysisRoute } from "./videoAnalysisRoutes.js";
@@ -22,7 +24,12 @@ export function createRequestHandler({ wiki, sharing, temporaryShares, organizat
       if (![0, 1, 7, 30].includes(days)) throw httpError(400, "无效的统计时间范围");
       json(res, 200, usage.report(days));
     }],
-    ["GET /api/instance", async (_req, res) => json(res, 200, instance)],
+    ["GET /api/instance", async (_req, res) => {
+      // The local CLI needs the absolute path for discovery. LAN clients only
+      // need an identity to detect a server change between requests.
+      const { application, protocolVersion, instanceId } = instance;
+      json(res, 200, access === "lan" ? { application, protocolVersion, instanceId } : instance);
+    }],
     ["GET /api/lan-sharing", async (_req, res) => json(res, 200, sharing.status(access))],
     ["POST /api/lan-sharing/token", async (_req, res) => json(res, 200, await sharing.regenerateToken())],
     ["POST /api/lan-sharing/pairing", async (_req, res) => json(res, 200, await sharing.beginPairing())],
@@ -104,6 +111,8 @@ export function createRequestHandler({ wiki, sharing, temporaryShares, organizat
       if (temporaryShares && await handleTemporaryShareRoute(temporaryShares, req, res, url, access)) return;
       if (organization && await handleOrganizationRoute(organization, req, res, url)) return;
       if (videoAnalysis && await handleVideoAnalysisRoute(videoAnalysis, req, res, url)) return;
+      if (wiki && url.pathname === "/api/elements/note-export") return await handleNoteExport(wiki, req, res, url, access);
+      if (wiki && /^\/api\/desk(?:\/|$)/.test(url.pathname)) return await handleDeskRoute(wiki, req, res, url, access);
       if (wiki && await handleSpaceRoute(wiki, req, res, url)) return;
       if (wiki && await handleElementRoute(wiki, req, res, url, semantic, { allowTrashPreview: access === "local", allowUsageStats: access === "local", allowMaterialWrite: access === "local" })) return;
       const handler = routes.get(`${req.method} ${url.pathname}`);

@@ -107,6 +107,12 @@ test('reference import UI, selected-member actions, filtering, detail return, pr
   assert.match(await page.getByRole('alert').allTextContents().then(values => values.join(' ')), /参考数据刷新失败/);
   assert.equal(await page.locator('.reference-group-card').count(), 2);
 
+  await page.unroute(`**/api/albums/${albumId}`);
+  await page.route(`**/api/albums/${albumId}`, route => route.fulfill({ status: 404, json: { error: '图集已不存在' } }));
+  await page.evaluate(() => window.dispatchEvent(new Event('element-usage-recorded')));
+  await page.getByRole('alert').filter({ hasText: '图集已不存在' }).waitFor();
+  assert.equal(await page.locator('.reference-group-card').count(), 0, 'A removed album must not remain visible');
+
   const guest = await browser.newPage({ viewport: { width: 1280, height: 850 } });
   await guest.route(app.url, async route => {
     const response = await route.fetch();

@@ -5,6 +5,9 @@ import { maxAttachmentBytes } from '../../shared/domain/agentWorkbench/attachmen
 import { redactDiagnostic } from '../../shared/runtime/diagnosticRedaction.js';
 
 const endpoint = 'https://chatgpt.com/backend-api/codex/responses';
+// The backend uses this version for model availability. 0.159.0 rejects gpt-6.3-astra.
+const codexClientVersion = '0.177.1';
+const quotaMessage = '直连生图额度或请求频率已达上限，请稍后再试。';
 const maxEncodedLength = 4 * Math.ceil(maxAttachmentBytes / 3);
 const failure = message => Object.assign(new Error(message), { unknown: false });
 
@@ -40,11 +43,48 @@ async function* responseEvents(body) {
   }
 }
 
-function httpFailure(status) {
+function safeReply(value, auth) {
+  return redactDiagnostic(value, [auth.accessToken, auth.chatgptAccountId])
+    .replace(/data:image\/[^,\s]+,[a-z0-9+/=_-]*/gi, '[REDACTED]')
+    .replace(/\s+/g, ' ').trim().slice(0, 1000);
+}
+
+// Only retain structured error fields. Proxies can also return HTML or large bodies.
+async function rejectionDetail(body, auth) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const timer = setTimeout(() => reader.cancel().catch(() => {}), 3000);
+  try {
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 16 * 1024) return '';
+      chunks.push(value);
+    }
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const error = data?.error ?? data?.detail ?? data;
+    const fields = [error?.code, error?.param, typeof error === 'string' ? error : error?.message];
+    return safeReply(fields.filter(value => typeof value === 'string').join(' · '), auth);
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+  }
+}
+
+async function httpFailure({ status, body }, auth) {
+  if ([400, 404, 422].includes(status)) {
+    const detail = await rejectionDetail(body, auth);
+    return failure(`直连接口未接受请求（HTTP ${status}）。${detail ? '上游回复：' + detail : '上游没有提供具体原因。'}`);
+  }
+  await body?.cancel().catch(() => {});
   if (status === 401) return failure('Codex 登录已过期，请在对应的 Codex 账号中恢复登录后重新发送。');
   if (status === 403) return failure('当前 Codex 账号无权使用直连生图接口，请检查账号权限。');
-  if (status === 429) return failure('直连生图额度或请求频率已达上限，请稍后再试。');
-  if (status === 400 || status === 404 || status === 422) return failure(`直连接口未接受请求（HTTP ${status}），请检查配置的 Codex 模型是否支持生图。`);
+  if (status === 429) return failure(quotaMessage);
   return new Error(`直连生图服务返回 HTTP ${status}，请核对结果后再决定是否重试。`);
 }
 
@@ -80,13 +120,11 @@ function noImageFailure(reply, completed, auth) {
   const code = /^[a-z0-9_.-]{1,100}$/i.test(reply.code || '') ? reply.code : '';
   let summary = completed ? '本轮已结束，接口未返回图片。' : '直连接口未完成本轮生图。';
   if (/moderation|content_policy|content_filter|safety/i.test(code)) summary = '本轮生图被内容审核拦截。';
-  else if (/quota|rate_limit|usage_limit/i.test(code)) summary = httpFailure(429).message;
+  else if (/quota|rate_limit|usage_limit/i.test(code)) summary = quotaMessage;
   else if (reply.refusal) summary = '上游拒绝了本轮生图请求。';
   const detail = reply.refusal || reply.error || reply.text;
-  const safe = value => redactDiagnostic(value, [auth.accessToken, auth.chatgptAccountId])
-    .replace(/\s+/g, ' ').trim();
-  if (code) summary += `（${safe(code)}）`;
-  if (detail?.trim()) return failure(`${summary} 上游回复：${safe(detail).slice(0, 1000)}`);
+  if (code) summary += `（${safeReply(code, auth)}）`;
+  if (detail?.trim()) return failure(`${summary} 上游回复：${safeReply(detail, auth)}`);
   return failure(code ? summary : summary + ' 上游没有提供具体原因。');
 }
 
@@ -110,7 +148,7 @@ export async function generateDirectImage({ prompt, references, model }, { confi
     method: 'POST', redirect: 'error', signal: requestSignal, dispatcher, body,
     headers: { authorization: `Bearer ${auth.accessToken}`, 'chatgpt-account-id': auth.chatgptAccountId,
       'content-type': 'application/json', accept: 'text/event-stream', originator: 'jiva',
-      version: '0.159.0', session_id: requestId, 'x-client-request-id': requestId },
+      version: codexClientVersion, session_id: requestId, 'x-client-request-id': requestId },
   }).catch(error => {
     if (requestSignal.aborted) throw new Error('直连请求已中止，上游可能仍在处理。');
     const route = dispatcher ? '通过本机 Clash 连接 ChatGPT' : '连接 ChatGPT';
@@ -118,7 +156,7 @@ export async function generateDirectImage({ prompt, references, model }, { confi
     const reason = typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? `（${code}）` : '';
     throw new Error(`${route} 时未收到响应${reason}。`);
   });
-  if (!response.ok) { await response.body?.cancel(); throw httpFailure(response.status); }
+  if (!response.ok) throw await httpFailure(response, auth);
   if (!response.body) throw new Error('直连响应缺少图片数据，上游可能已执行。');
   const reply = {};
   for await (const event of responseEvents(response.body)) {

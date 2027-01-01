@@ -1,12 +1,13 @@
 # 文档索引
 
-更新：2026-11-10。日常操作从使用指南进入；方案与历史记录不代表功能已经上线。文档与当前行为冲突时，应核对代码和对应测试，不沿用旧权限说明或历史通过数量。
+更新于 2026-12-12。日常操作从使用指南进入；方案与历史记录不代表功能已经上线。文档与当前行为冲突时，应核对代码和对应测试，不沿用旧权限说明或历史通过数量。
 
 ## 当前使用
 
 | 主题 | 文档 |
 | --- | --- |
-| 安装、启动、备份 | [项目首页](../README.md) |
+| 安装、启动、备份 | [项目首页](../README.md)、[离线备份与校验](library-backup.md)、[经典版与新版切换](edition-compatibility.md) |
+| 我的书桌、阅读和导出 | [使用步骤](usage.md#我的书桌)、[设计与查询基准](desk.md)、[带走笔记](note-export.md)、[12 月 12 日验证记录](library-validation-2026-12-12.md) |
 | 内容、图集、关联、检索与共享 | [使用与配置](usage.md)、[CLI](cli.md)、[本机认证](local-authentication.md) |
 | Agent 工作台 | [使用指南](agent-workbench-usage.md)、[引擎连接](chat-engines.md)、[文件附件](workbench-file-attachments.md) |
 | 工作流与生图 | [工作流指南](workflows.md)、[生图与执行器](image-generation.md) |

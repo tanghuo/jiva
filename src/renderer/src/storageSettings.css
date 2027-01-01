@@ -1,0 +1,13 @@
+#settings-storage { min-width: 0; overflow-wrap: anywhere; }
+#settings-storage .settings-section { padding: var(--sp-4) var(--sp-5); }
+#settings-storage .settings-section-header { padding: 0; margin-block-end: var(--sp-3); }
+#settings-storage p, #settings-storage ol { font-size: var(--fs-small); line-height: var(--leading-relaxed); color: var(--muted); margin: 0; }
+#settings-storage ol { padding-inline-start: var(--sp-5); }
+#settings-storage li + li { margin-top: var(--sp-2); }
+#settings-storage li::marker { font-weight: 600; color: var(--accent); }
+#settings-storage code { font: var(--fs-small)/1.5 var(--font-mono); color: var(--ink); }
+#settings-storage summary { color: var(--accent); width: fit-content; cursor: pointer; margin-block-start: var(--sp-3); font-size: var(--fs-small); }
+#settings-storage details[open] summary { margin-bottom: var(--sp-2); }
+.storage-path { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.storage-path code { background: var(--panel-2); border-radius: var(--r-md); min-width: 0; flex: 1 1 190px; padding: var(--sp-2) var(--sp-3); user-select: all; }
+@media(max-width: 540px) { #settings-storage .settings-section { padding: var(--sp-3); } }

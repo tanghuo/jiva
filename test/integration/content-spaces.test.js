@@ -68,6 +68,77 @@ test("list and tags are isolated per space; create defaults to current space", a
   assert.equal((await (await request(`api/tags?spaceId=${spaces.spaces[0].id}`)).json()).tags.includes("项目"), false);
 });
 
+test("purging trash respects the current space for all pages and for selected IDs", async t => {
+  const { request } = await appFor(t);
+  const other = await (await request("api/spaces", "POST", { name: "归档" })).json();
+  const create = async (body, spaceId) => {
+    const item = await (await request("api/elements", "POST", { body, spaceId })).json();
+    assert.equal((await request(`api/elements/${item.id}?spaceId=${item.spaceId}`, "DELETE")).status, 200);
+    return item;
+  };
+  const first = await create("默认");
+  const second = await create("待清空", other.id);
+  const defaultTrashIds = async () => (await (await request("api/elements?scope=trash")).json()).elements.map(item => item.id);
+  const clear = await (await request("api/trash/purge", "POST", { all: true }, { "x-jiva-space-id": String(other.id) })).json();
+  assert.deepEqual(clear.deleted, [second.id]);
+  assert.deepEqual(await defaultTrashIds(), [first.id]);
+  const third = await create("待保留", other.id);
+  const selected = await (await request(`api/trash/purge?spaceId=${other.id}`, "POST", { ids: [first.id] })).json();
+  assert.deepEqual(selected.deleted, []);
+  assert.deepEqual(selected.failed.map(entry => entry.id), [first.id]);
+  assert.equal((await request("api/trash/purge?spaceId=99999", "POST", { all: true })).status, 404);
+  assert.deepEqual((await (await request("api/trash/purge", "POST", { all: true })).json()).deleted, [first.id]);
+  assert.equal((await request(`api/elements/${third.id}/restore?spaceId=${other.id}`, "POST")).status, 200);
+});
+
+test("stale library actions cannot modify items in another space", async t => {
+  const { request } = await appFor(t);
+  const other = await (await request("api/spaces", "POST", { name: "项目" })).json();
+  const item = await (await request("api/elements", "POST", { body: "原文" })).json();
+  const route = `api/elements/${item.id}`;
+  const wrong = "?spaceId=" + other.id;
+  assert.equal((await request(route + wrong, "PATCH", { body: "改动" })).status, 404);
+  assert.equal((await request("api/elements/material" + wrong, "PATCH", { ids: [item.id], material: true })).status, 409);
+  assert.equal((await request(route + wrong, "DELETE")).status, 404);
+  assert.equal((await request(route, "DELETE")).status, 200);
+  assert.equal((await request(route + "/restore" + wrong, "POST")).status, 404);
+  const restored = await (await request(route + "/restore", "POST")).json();
+  assert.equal(restored.body, item.body);
+  assert.equal(restored.material, false);
+});
+
+test("batch tagging appends canonical tags once and rolls back invalid or stale selections", async t => {
+  const { request } = await appFor(t);
+  const post = async (route, body) => (await request("api/" + route, "POST", body)).json();
+  const other = await post("spaces", { name: "另一个空间" });
+  const a = await post("elements", { body: "已有标签", tags: ["风景", "prompt"] });
+  const b = await post("elements", { body: "待整理" });
+  const c = await post("elements", { body: "其他空间", spaceId: other.id });
+  const full = await post("elements", { body: "已满", tags: Array.from({ length: 30 }, (_, i) => "标签" + i) });
+  const read = async id => (await request("api/elements/" + id)).json();
+  const batch = { ids: [a.id, b.id, a.id], tags: [" 城市 ", "城市", "PROMPT", "提示词"] };
+  const untagged = async () => (await (await request("api/elements?untagged=1&kind=text&q=待整理")).json()).elements.map(item => item.id);
+  assert.deepEqual(await untagged(), [b.id]);
+  assert.equal((await request("api/elements?untagged=1&tag=X")).status, 400);
+  assert.deepEqual(await post("elements/tags", batch), { changed: [a.id, b.id] });
+  assert.deepEqual(await untagged(), []);
+  const saved = await read(a.id);
+  assert.deepEqual(new Set(saved.tags), new Set(["风景", "城市", "提示词"]));
+  assert.deepEqual(await post("elements/tags", batch), { changed: [] });
+  assert.deepEqual(await read(a.id), saved);
+  assert.deepEqual(await post("elements/tags?spaceId=" + other.id, { ids: [c.id], tags: ["项目"] }), { changed: [c.id] });
+  for (const id of [c.id, full.id, 999999]) {
+    assert.equal((await request("api/elements/tags", "POST", { ids: [a.id, id], tags: ["未写入"] })).status, 409);
+  }
+  assert.equal((await request("api/elements/" + b.id, "DELETE")).status, 200);
+  assert.equal((await request("api/elements/tags", "POST", batch)).status, 409);
+  for (const payload of [null, {}, { ids: [], tags: ["x"] }, { ids: [a.id], tags: [] }, { ...batch, extra: 1 }, { ...batch, ids: Array(101).fill(a.id) }]) {
+    assert.equal((await request("api/elements/tags", "POST", payload)).status, 400);
+  }
+  assert.deepEqual(await read(a.id), saved);
+  assert.deepEqual((await read(c.id)).tags, ["项目"]);
+});
+
 test("moving previews related content and rejects a stale confirmation", async t => {
   const { request } = await appFor(t);
   const json = async (route, body) => {
@@ -127,4 +198,56 @@ test("move relocates content and forbids cross-space relations", async (t) => {
   assert.equal(moved.ok, true);
   assert.equal((await (await request(`api/elements?spaceId=${spaces[0].id}`)).json()).pagination.total, 0);
   assert.equal((await (await request(`api/elements?spaceId=${work.id}`)).json()).pagination.total, 2);
+});
+
+test("the largest batch appends 30 tags to 100 items and leaves no suggestions after rollback", async t => {
+  const { request } = await appFor(t);
+  const ids = [];
+  for (let i = 0; i < 100; i++) {
+    const created = await request("api/elements", "POST", { body: "批量整理 " + i });
+    assert.equal(created.status, 201);
+    ids.push((await created.json()).id);
+  }
+  const tags = Array.from({ length: 30 }, (_, i) => "归档 " + i);
+  const add = body => request("api/elements/tags", "POST", body);
+  assert.deepEqual((await (await add({ ids, tags })).json()).changed, ids);
+  assert.deepEqual((await (await add({ ids, tags })).json()).changed, []);
+  assert.equal((await add({ ids, tags: ["溢出标签"] })).status, 409);
+  const list = await (await request("api/elements?pageSize=100")).json();
+  assert.equal(list.elements.length, 100);
+  assert.ok(list.elements.every(item => item.tags.length === 30 && item.tags.includes(tags[29])));
+  const suggestions = await (await request("api/tags")).json();
+  assert.equal(suggestions.tags.includes("溢出标签"), false);
+});
+
+test("conditional field edits preserve independent changes, reject stale writes and replay without extra updates", async t => {
+  const { request } = await appFor(t);
+  const original = "开".repeat(12000);
+  const note = await (await request("api/elements", "POST", { body: original, tags: ["初稿"] })).json();
+  const path = "api/elements/" + note.id, url = path + "?spaceId=1";
+  const read = async () => (await request(url)).json();
+  const body = "写".repeat(12000);
+  const text = { base: { body: original }, body };
+  assert.equal((await request(path, "PATCH", text)).status, 400);
+  assert.equal((await request(url, "PATCH", text, { "x-jiva-space-id": "2" })).status, 400);
+  assert.equal((await request(url, "PATCH", { tags: ["下一版"], base: { tags: ["初稿"] } })).status, 200);
+  assert.equal((await request(url, "PATCH", text)).status, 200);
+  const updated = await read();
+  assert.deepEqual(updated.tags, ["下一版"]);
+  assert.equal(updated.body, body);
+  const replay = await (await request(url, "PATCH", text)).json();
+  assert.equal(replay.updatedAt, updated.updatedAt);
+  const stale = await request(url, "PATCH", { base: { body: original, tags: ["下一版"] }, body: "覆盖", tags: [] });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "ELEMENT_EDIT_CONFLICT");
+  assert.deepEqual(await read(), updated);
+  for (const base of [null, [], {}, { body: 5 }, { tags: [] }, { body, missing: "" }]) {
+    assert.equal((await request(url, "PATCH", { base, body: "错误" })).status, 400);
+  }
+  assert.equal((await request(url, "PATCH", { body: "旧客户端仍可编辑" })).status, 200);
+  const move = await (await request("api/spaces", "POST", { name: "第二空间" })).json();
+  await request("api/elements/move?spaceId=1", "POST", { ids: [note.id], targetSpaceId: move.id });
+  assert.equal((await request(url, "PATCH", text)).status, 404);
+  assert.equal((await request(path + "?spaceId=" + move.id, "DELETE")).status, 200);
+  assert.equal((await request(path + "?spaceId=" + move.id, "PATCH", text)).status, 404);
 });

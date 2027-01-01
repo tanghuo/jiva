@@ -1,5 +1,8 @@
+import { linkedNoteInput } from "../../shared/domain/linkedNotes.js";
 import { createHash } from "node:crypto";
-import { elementContent, elementError, elementId, elementTags, imagePreviewWidths, relationBatch, relationBatchUpdate, relationUpdate, relationSemantics } from "../../shared/domain/elements.js";
+import { elementContent, elementError, elementId, elementTags, imagePreviewWidths, maxElementBatch, relationBatch, relationBatchUpdate, relationUpdate, relationSemantics } from "../../shared/domain/elements.js";
+import { createNoteExportService } from "./noteExportService.js";
+import { createDeskService } from "./deskService.js";
 import { readEmbeddedPrompt } from "./embeddedPrompt.js";
 import { canvasPositions } from "../../shared/domain/canvas.js";
 import { vocabularyAlias, vocabularyKind } from "../../shared/domain/vocabulary.js";
@@ -41,6 +44,8 @@ export function createElementService(repo, imageStore, videoStore) {
       }
     },
     list: (query) => repo.list(query),
+    desk: createDeskService(repo.desk),
+    noteExport: createNoteExportService(repo.noteExport),
     listSpaces: () => repo.spaces?.list() || [],
     createSpace: (payload) => {
       if (!repo.spaces) throw elementError("当前库不支持空间", 500);
@@ -71,12 +76,21 @@ export function createElementService(repo, imageStore, videoStore) {
     clarifyLearning: (id, snapshot, data) => repo.clarifyLearning(id, snapshot, data),
     studyLearning: (id, snapshot, data) => repo.studyLearning(id, snapshot, data),
     restartLearning: (id, value) => repo.restartLearning(id, value),
-    setMaterial(payload) {
+    appendTags(payload, spaceId) {
+      if (!Array.isArray(payload?.ids) || !payload.ids.length || payload.ids.length > maxElementBatch
+        || Object.keys(payload).some(key => key !== "ids" && key !== "tags")) {
+        throw elementError(`请选择 1–${maxElementBatch} 项内容并填写标签`);
+      }
+      const tags = elementTags(payload.tags);
+      if (!tags.length) throw elementError("请填写至少一个标签");
+      return repo.appendTags([...new Set(payload.ids.map(elementId))], tags, spaceId);
+    },
+    setMaterial(payload, spaceId) {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)
         || Object.keys(payload).some((key) => !["ids", "material"].includes(key))
         || typeof payload.material !== "boolean" || !Array.isArray(payload.ids)
-        || !payload.ids.length || payload.ids.length > 100) throw elementError("请选择 1–100 个内容并指定素材标记");
-      return repo.setMaterial([...new Set(payload.ids.map(elementId))], payload.material);
+        || !payload.ids.length || payload.ids.length > maxElementBatch) throw elementError("请选择 1–100 个内容并指定素材标记");
+      return repo.setMaterial([...new Set(payload.ids.map(elementId))], payload.material, spaceId);
     },
     recordUsage: (id, payload) => repo.recordUsage(id, payload?.action),
     frequentMaterials: (spaceId, pins = []) => repo.frequentMaterials(spaceId, Date.now() - 30 * 86400000, pins.map(elementId)),
@@ -100,28 +114,34 @@ export function createElementService(repo, imageStore, videoStore) {
       if (typeof material !== "boolean") throw elementError("无效的素材标记");
       return repo.createText({ ...elementContent(content), material, creationSource, spaceId });
     },
-    update: (id, payload) => repo.update(id, elementContent(payload, repo.get(id))),
-    trash: (id) => repo.trash(id),
-    restore: (id) => repo.restore(id),
-    async purgeTrash(payload) {
+    update: (id, payload, spaceId) => repo.patch(id, payload, spaceId),
+    trash: (id, spaceId) => repo.trash(id, spaceId),
+    restore: (id, spaceId) => repo.restore(id, spaceId),
+    async purgeTrash(payload, spaceId) {
       if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
           Object.keys(payload).some((key) => !["all", "ids"].includes(key)) ||
-          (payload.all === true ? payload.ids !== undefined : payload.all !== undefined || !Array.isArray(payload.ids) || !payload.ids.length || payload.ids.length > 100)) {
+          (payload.all === true ? payload.ids !== undefined : payload.all !== undefined || !Array.isArray(payload.ids) || !payload.ids.length || payload.ids.length > maxElementBatch)) {
         throw elementError("请指定要删除的内容或明确清空全部回收站");
       }
-      const ids = payload.all === true ? repo.trashIds() : [...new Set(payload.ids.map(elementId))];
+      // Resolve once. File cleanup may yield between deletions, even if the default space changes.
+      const currentSpace = repo.resolveSpaceId(spaceId);
+      const ids = payload.all === true ? repo.trashIds(currentSpace) : [...new Set(payload.ids.map(elementId))];
       const deleted = [], failed = [], cleanupFailed = [];
       for (const id of ids) {
         let key;
-        try { key = repo.purge(id); deleted.push(id); }
+        try { key = repo.purge(id, currentSpace); deleted.push(id); }
         catch (error) { failed.push({ id, message: error.statusCode ? error.message : "删除失败，请重试" }); continue; }
         // Commit references first: a file failure must never leave a restorable record without its original.
         if (key) {
           try {
             if (key.kind === "video") await videoStore.remove(key.storageKey);
             else if (key.kind === "album") {
-              for (const storageKey of key.storageKeys || []) await imageStore.remove(storageKey).catch(() => {});
-              if (key.storageKey) await imageStore.remove(key.storageKey);
+              let incomplete = false;
+              for (const storageKey of [...key.storageKeys, key.storageKey].filter(Boolean)) {
+                try { await imageStore.remove(storageKey); }
+                catch { incomplete = true; }
+              }
+              if (incomplete) cleanupFailed.push(id);
             } else await imageStore.remove(key);
           }
           catch { cleanupFailed.push(id); }
@@ -129,6 +149,8 @@ export function createElementService(repo, imageStore, videoStore) {
       }
       return { deleted, failed, cleanupFailed };
     },
+    excerptSource: (id, spaceId) => repo.excerptSource(id, spaceId),
+    createLinkedNote: (payload, spaceId) => repo.createLinkedNote(spaceId, linkedNoteInput(payload)),
     relate: (a, b, type, name, semantics = {}) => repo.relate(a, b, type, name, relationSemantics({ ...semantics, name })),
     relateBatch: (payload) => repo.relateBatch(relationBatch(payload)),
     renameRelations: (payload) => repo.renameRelations(relationBatchUpdate(payload)),

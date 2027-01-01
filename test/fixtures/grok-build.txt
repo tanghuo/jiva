@@ -20,6 +20,13 @@ else {
   emit({ type: 'tool_call', toolName: tool, toolCallId: 'image-1', rawInput: input, status: 'pending' });
   if (input.prompt === 'hang') setInterval(() => {}, 1000);
   else if (input.prompt === 'failed') emit({ type: 'tool_call_update', toolCallId: 'image-1', status: 'failed' });
+  else if (input.prompt === 'oversized' || input.prompt === 'oversized-text') {
+    const message = 'image reference is too large to process (4096×4096 pixels)';
+    const failure = input.prompt === 'oversized' ? { rawOutput: { error: 'tool_execution_failed', message } }
+      : { content: [{ type: 'content', content: { type: 'text', text: 'Tool `image_edit` failed: ' + message } }] };
+    emit({ type: 'tool_call_update', toolCallId: 'image-1', status: 'failed', ...failure });
+    if (input.prompt === 'oversized-text') process.exitCode = 1;
+  }
   else if (input.prompt === 'moderated') {
     emit({ type: 'tool_call_update', toolCallId: 'image-1', status: 'failed', rawOutput: { error: 'tool_execution_failed',
       message: 'Image edit failed with HTTP 400 Bad Request: {"code":"imagine:content-moderated","error":"Generated image rejected by content moderation."}' } });

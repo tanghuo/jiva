@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../../api.js';
 
+export function promptRefinerOptions(engine, models = []) {
+  const options = new Map();
+  // The refiner CLI can accept an explicit model ID before its catalog refreshes.
+  if (engine === 'codex-cli') options.set('gpt-6.3-astra', 'GPT-6.3-Astra');
+  for (const model of models) options.set(model.id, model.label || model.id);
+  return options;
+}
+
 export default function useWorkbenchModels(engines, enabled, forRefinement = false) {
   const [catalog, setCatalog] = useState({});
   const entries = useRef(new Map()), mounted = useRef(true);

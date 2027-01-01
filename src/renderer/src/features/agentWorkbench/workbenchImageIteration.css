@@ -1,0 +1,151 @@
+/* Size the preview against the space left above the draft, including when it grows. */
+[data-image-iterations] .workbench-history { container-type: size; }
+[data-image-iterations] .workbench-history button.workbench-jump-bottom.icon-only {
+  left: auto; right: max(10px, (100% - 760px) / 2 - var(--h-lg)); transform: none;
+}
+@media (max-width: 900px) {
+  [data-image-iterations] .workbench-history button.workbench-jump-bottom.icon-only { right: var(--sp-1); }
+}
+
+/* The usual single reference can sit next to the draft. Keep a full row for a set. */
+[data-image-iterations] .workbench-composer { grid-template-columns: auto minmax(0, 1fr); }
+[data-image-iterations] .workbench-composer > * { grid-column: 1 / -1; min-width: 0; }
+[data-image-iterations] .workbench-composer > .workbench-attachments:has(button:only-of-type) {
+  grid-column: 1; padding-inline-end: var(--sp-3);
+}
+[data-image-iterations] .workbench-attachments:has(button:only-of-type) + textarea { grid-column: 2; }
+[data-image-iterations] .workbench-composer button.workbench-image-chip {
+  width: var(--h-lg); height: var(--h-lg); min-height: var(--h-lg);
+}
+[data-image-iterations] .workbench-composer > textarea:placeholder-shown { min-height: var(--h-lg); max-height: var(--h-lg); }
+[data-image-iterations] .workbench-library-controls .workbench-library-trigger { padding-inline: var(--sp-2); }
+[data-image-iterations] .workbench-library-controls .prompt-refine-option { flex: 1 1 132px; min-width: 0; }
+[data-image-iterations] .workbench-library-controls .prompt-refine-option + .prompt-refine-option { flex-grow: 2; }
+[data-image-iterations] .workbench-library-controls .prompt-refine-option select { flex: 1; max-width: none; text-overflow: ellipsis; }
+
+.image-iteration, .iteration-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--sp-5);
+}
+.image-iteration .iteration-heading, .iteration-heading strong,
+.iteration-heading > span, .iteration-best, .iteration-gallery {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.image-iteration > header { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
+.image-iteration > header strong { margin-right: auto; }
+.image-iteration p { overflow-wrap: anywhere; white-space: pre-wrap; }
+.image-iteration > header p { width: 100%; margin: 0; }
+.image-iteration .iteration-ref { display: inline-flex; height: auto; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2); font-size: var(--fs-caption); }
+.iteration-ref img { width: 34px; height: 40px; border-radius: var(--r-sm); object-fit: contain; }
+.image-iteration { container: iteration / inline-size; --iteration-nav-height: 68px; }
+.image-iteration > [role="group"]:not([hidden]) ~ [role="group"] { border-top: 1px solid var(--line); padding-top: var(--sp-5); }
+.image-iteration .workbench-turn > [data-turn-id] { scroll-margin-top: var(--sp-3); }
+.iteration-nav ~ [data-round] .workbench-turn > [data-turn-id],
+.iteration-nav ~ [data-round] :is(button, select, summary) {
+  scroll-margin-top: calc(var(--iteration-nav-height) + var(--sp-3));
+}
+.iteration-round-heading, .iteration-redraw-label { margin-bottom: var(--sp-2); font-size: var(--fs-small); color: var(--muted); }
+.iteration-round-heading strong { font-size: var(--fs-section); color: var(--ink); }
+.iteration-round-heading .iteration-best { margin-inline-start: auto; }
+.iteration-round-info { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-caption); }
+.iteration-redraw-label { margin-top: var(--sp-4); font-weight: 600; }
+.image-iteration .workbench-turn > [data-turn-id] > .workbench-results { margin-block: 0 var(--sp-2); }
+.image-iteration .workbench-image-result { width: 100%; }
+.image-iteration .workbench-result-preview > img {
+  /* Reserve the round heading and image actions below the pinned strip. */
+  max-height: clamp(160px, 100cqh - var(--iteration-nav-height) - 96px, 480px);
+  background: var(--media-bg);
+}
+.image-iteration .workbench-result-engine { display: inline; margin-right: var(--sp-2); }
+.iteration-review {
+  display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) var(--sp-4);
+  background: var(--bg); border-radius: var(--r-md); font-size: var(--fs-small); line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+.iteration-check { font-weight: 600; }
+.iteration-outfit { color: var(--muted); }
+.iteration-outfit[data-mismatch="true"] { color: var(--bad); }
+.iteration-review p { flex-basis: 100%; margin: 0; color: var(--muted); line-height: var(--leading-relaxed); }
+.iteration-toolbar, .iteration-prompt-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.iteration-toolbar { justify-content: space-between; gap: var(--sp-2); margin-top: var(--sp-2); }
+.iteration-prompt-actions > button.button-sm { padding-inline: var(--sp-2); }
+.iteration-toolbar .workbench-redraw { justify-content: flex-start; margin: 0; }
+.iteration-toolbar .workbench-redraw > small { flex-basis: 100%; }
+.iteration-prompt p { margin: var(--sp-2) 0 0; padding-inline: var(--sp-2); line-height: var(--leading-relaxed); }
+.iteration-change span { margin-right: var(--sp-2); color: var(--accent); font-weight: 600; }
+.iteration-change mark, .iteration-prompt mark { background: var(--accent-soft); color: var(--accent); }
+.iteration-directive { margin: var(--sp-2); font-size: var(--fs-small); color: var(--muted); }
+.iteration-directive summary { cursor: pointer; }
+.iteration-guide-option { display: flex; flex: 1 0 100%; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.iteration-guide-option label { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-small); white-space: nowrap; }
+.iteration-guide-option small { flex: 1 1 230px; color: var(--muted); font-size: var(--fs-caption); line-height: var(--leading-normal); }
+.iteration-summary {
+  gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); background: var(--panel-2);
+  scroll-margin-bottom: calc(var(--h-md) + var(--sp-5));
+  border-radius: var(--r-md); font-size: var(--fs-small);
+}
+.iteration-summary [role="status"] { margin-right: auto; }
+.iteration-continue, .iteration-continue label { display: flex; align-items: center; gap: var(--sp-2); }
+.iteration-continue { flex-wrap: wrap; }
+.iteration-continue small { color: var(--muted); font-size: var(--fs-caption); margin-inline-end: auto; overflow-wrap: anywhere; }
+.iteration-continue select { width: auto; max-width: 12.5em; min-height: var(--h-sm); font: inherit; text-overflow: ellipsis; }
+.iteration-continue > small, .iteration-continue > [role="alert"] { flex-basis: 100%; }
+.iteration-images, .iteration-sheets { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.iteration-images { flex-basis: 100%; padding-block: var(--sp-2); border-block: 1px solid var(--line); }
+.iteration-images small { flex-basis: 100%; }
+.iteration-sheets { flex: 1 1 235px; }
+.iteration-sheets > div { position: relative; }
+.iteration-sheets .icon-only { position: absolute; top: 0; right: 0; background: var(--panel); }
+.iteration-images button.iteration-slot {
+  flex-direction: column; width: 100px; height: 100px; gap: var(--sp-1); padding: var(--sp-1);
+  font-size: var(--fs-caption); background: var(--panel); border: 1px dashed var(--line);
+}
+.iteration-images button.iteration-slot:is(:hover, :focus-visible) { border-color: var(--accent); }
+.iteration-slot img { object-fit: contain; width: 100%; min-height: 0; flex: 1; }
+.iteration-heading .iteration-best { color: var(--accent); font-size: var(--fs-small); font-weight: 600; gap: var(--sp-1); }
+.iteration-nav {
+  position: sticky; top: calc(-1 * var(--workbench-scroll-inset)); z-index: var(--z-sticky); align-self: start;
+  display: flex; align-items: center; gap: var(--sp-2); min-width: 0; height: var(--iteration-nav-height);
+  padding-block: var(--sp-1); background: var(--panel); box-shadow: 0 1px var(--line);
+}
+.iteration-nav > button { flex: none; white-space: nowrap; }
+.iteration-nav .iteration-gallery {
+  position: relative; flex: 1; flex-wrap: nowrap; height: 100%; min-width: 0; padding-block: 2px;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin;
+}
+.iteration-gallery button {
+  position: relative; display: block; border: 2px solid transparent; border-radius: var(--r-sm);
+  flex: none; width: 54px; height: 100%; min-height: 0; padding: 0; overflow: hidden; background: var(--panel-2);
+}
+.iteration-gallery button:hover { border-color: var(--line); }
+.iteration-gallery button[aria-current] { border-color: var(--accent); }
+.iteration-gallery button:focus-visible { outline-offset: -3px; }
+.iteration-gallery button[aria-current] span, .iteration-gallery button svg {
+  background: var(--accent); color: var(--on-accent);
+}
+.iteration-gallery button svg { position: absolute; top: 0; right: 0; padding: 2px; border-bottom-left-radius: var(--r-sm); }
+.iteration-gallery img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.iteration-gallery button span { position: absolute; bottom: 0; left: 0; padding-inline: var(--sp-1); background: var(--media-scrim-strong); color: var(--on-media); }
+.image-iteration [role="alert"] { color: var(--bad); overflow-wrap: anywhere; }
+@media (max-width: 600px), (max-height: 700px) {
+  .image-iteration { --iteration-nav-height: 52px; }
+}
+@container iteration (max-width: 520px) {
+  .image-iteration .iteration-round-heading { row-gap: var(--sp-1); }
+  .iteration-round-info { order: 1; flex-basis: 100%; column-gap: var(--sp-2); }
+}
+@container iteration (max-width: 430px) {
+  .iteration-nav .iteration-gallery { gap: var(--sp-1); }
+  .iteration-gallery button { width: 46px; }
+  .iteration-nav > button.button-sm { padding-inline: var(--sp-1); }
+  .iteration-review, .iteration-summary { padding: var(--sp-2); }
+  .iteration-toolbar .workbench-redraw { width: 100%; row-gap: var(--sp-1); }
+  .iteration-toolbar .workbench-redraw select { width: 100%; max-width: none; }
+  .iteration-toolbar .workbench-redraw > button.button-sm, .iteration-prompt-actions > button.button-sm { padding-inline: var(--sp-1); }
+  .iteration-toolbar .workbench-redraw .library-menu:first-of-type .menu-panel { left: 0; right: auto; min-width: 10em; }
+}

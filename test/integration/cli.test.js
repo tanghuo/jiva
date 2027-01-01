@@ -234,3 +234,27 @@ test("CLI no longer advertises or accepts collection commands", async () => {
   assert.equal(catalogue.commands.some(command => /^(items|jobs) /.test(command.name)), false);
   for (const args of [["items", "list"], ["jobs", "start"]]) failure(await cli(args), 2, "USAGE");
 });
+
+test("CLI resolves content spaces and keeps batch tags, writes and purge inside the specified space", async t => {
+  const { ok, app, run } = await setup(t);
+  const space = await (await fetch(new URL("api/spaces", app.url), {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "写作" }),
+  })).json();
+  const spaces = await ok(["spaces", "list"]);
+  assert.equal(spaces.spaces.find(s => s.id === space.id).name, "写作");
+  const inSpace = ["--space-id", space.id];
+  const keep = await ok(["elements", "create", "--body", "默认空间内容"]);
+  const first = await ok(["elements", "create", ...inSpace, "--body", "暂未归档"]);
+  const second = await ok(["elements", "create", ...inSpace, "--body", "已有分类", "--tag", "原有"]);
+  assert.deepEqual((await ok(["elements", "list", ...inSpace, "--untagged"])).elements.map(it => it.id), [first.id]);
+  assert.deepEqual((await ok(["elements", "add-tags", ...inSpace, "--ids", [first.id, second.id].join(","), "--tag", "新", "--tag", "记录"])).changed, [first.id, second.id]);
+  assert.deepEqual((await ok(["tags", "list", ...inSpace])).tags.sort(), ["原有", "新", "记录"].sort());
+  assert.equal((await ok(["elements", "update", first.id, ...inSpace, "--body", "已归档"])).body, "已归档");
+  failure(await run(["elements", "list", "--tag", "新", "--untagged"]), 2, "USAGE");
+  failure(await run(["elements", "create", ...inSpace, "--data", JSON.stringify({ spaceId: keep.spaceId, body: "冲突" })]), 2, "USAGE");
+  await ok(["elements", "trash", keep.id]);
+  await ok(["elements", "trash", first.id, ...inSpace]);
+  assert.deepEqual((await ok(["trash", "purge", ...inSpace, "--all", "--yes"])).deleted, [first.id]);
+  assert.equal((await ok(["elements", "restore", keep.id])).body, "默认空间内容");
+  assert.deepEqual((await ok(["elements", "list", ...inSpace])).elements.map(it => it.id), [second.id]);
+});

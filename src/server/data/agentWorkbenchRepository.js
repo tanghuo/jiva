@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createPromptLibraryRepository } from './promptLibrary.js';
 import { searchWorkbenchSessions, visibleSessionSql } from './workbenchSessionSearch.js';
-import { sessionStates, turnStates, approvalStates, agentError, usesImageTask } from '../../shared/domain/agentWorkbench/contracts.js';
+import { sessionStates, turnStates, approvalStates, agentError, usesImageTask, canContinueImageIteration } from '../../shared/domain/agentWorkbench/contracts.js';
 
 export const agentHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const parse = value => JSON.parse(value || '{}');
@@ -81,16 +81,39 @@ export function createAgentWorkbenchRepository(db) {
     return { t, s };
   }
   const hasActiveTurn = sessionId => Boolean(db.prepare('SELECT 1 FROM agent_turns WHERE session_id=? AND state IN(0,1,2,3)').get(sessionId));
+  const iterationScope = id => `image.iteration:${id}`;
+  function imageIteration(id, key) {
+    const row = db.prepare('SELECT result FROM agent_commands WHERE scope=? AND request_key=?').get(iterationScope(id), key);
+    if (!row) throw agentError('NOT_FOUND', '找不到本会话的反推任务', 404);
+    return parse(row.result);
+  }
+  function activateIteration(id, key) {
+    const s = session(id);
+    if (s.state !== 'ready' || s.data.imageIterationKey || hasActiveTurn(id)) throw conflict('请先等待本会话完成或核查当前结果');
+    db.prepare(`UPDATE agent_sessions SET state=1,revision=revision+1,data=json_set(data,'$.imageIterationKey',?) WHERE id=?`).run(key, id);
+    append(id, null, s.generation, 'iteration.started', { key });
+    notifySession(id);
+  }
+  function updateIteration(id, run) {
+    const result = db.prepare('UPDATE agent_commands SET result=? WHERE scope=? AND request_key=?')
+      .run(JSON.stringify(run), iterationScope(id), run.key);
+    if (!result.changes) throw conflict('找不到反推任务');
+  }
+  function recordUnread(id, seq) {
+    db.prepare(`INSERT INTO agent_session_unread(session_id,seq) VALUES(?,?)
+      ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq`).run(id, seq);
+  }
   function queueTurns(sessionId, keys, input, onCreate) {
     return atomic(() => {
       const s = session(sessionId);
       const findRequest = db.prepare('SELECT id,input,input_hash FROM agent_turns WHERE session_id=? AND request_key=?');
       const previous = findRequest.get(sessionId, keys[0]);
-      if (s.data.imageConversation && usesImageTask(s.engine) && input.artifactIds === undefined) {
+      const engine = input.imageEngine ?? s.engine;
+      if (s.data.imageConversation && usesImageTask(engine) && input.artifactIds === undefined) {
         const draft = db.prepare('SELECT attachments FROM agent_drafts WHERE session_id=?').get(sessionId);
         input = { ...input, artifactIds: previous ? parse(previous.input).artifactIds : JSON.parse(draft?.attachments || '[]') };
       }
-      if (s.engine === 'comfyui-qwen') {
+      if (engine === 'comfyui-qwen') {
         const { qwenParameters, ...turnInput } = input;
         const parameters = qwenParameters ?? (previous ? parse(previous.input).qwenParameters : s.data.qwenParameters);
         input = parameters && Object.keys(parameters).length ? { ...turnInput, qwenParameters: parameters } : turnInput;
@@ -100,13 +123,14 @@ export function createAgentWorkbenchRepository(db) {
         if (previous.input_hash !== hash) throw conflict('同一请求标识对应不同输入');
         return keys.map(key => ({ ...turn(findRequest.get(sessionId, key).id), reused: true }));
       }
+      if (s.data.imageIterationKey !== input.iteration?.key) throw conflict('自动反推仍在运行或已停止，请检查会话状态');
       if (s.state === 'archived' || hasActiveTurn(sessionId)) throw conflict('此会话已有运行轮次或已归档');
       // Every draw in the batch belongs to the same session generation.
       const generation = input.redraw ? s.generation + 1 : 0;
       db.prepare('UPDATE agent_sessions SET state=1,revision=revision+1,generation=? WHERE id=?').run(generation || s.generation, sessionId);
       const insert = db.prepare('INSERT INTO agent_turns(session_id,request_key,input_hash,input,created_at,generation) VALUES(?,?,?,?,?,?)');
       const ids = keys.map(key => Number(insert.run(sessionId, key, hash, serialized, Date.now(), generation).lastInsertRowid));
-      if (!input.redraw && (s.engine !== 'comfyui-qwen' || JSON.stringify(input.qwenParameters || {}) === JSON.stringify(s.data.qwenParameters || {}))) {
+      if (!input.redraw && !input.iteration && (engine !== 'comfyui-qwen' || JSON.stringify(input.qwenParameters || {}) === JSON.stringify(s.data.qwenParameters || {}))) {
         db.prepare("UPDATE agent_drafts SET text='',attachments='[]',request_key=NULL,fresh_image_context=0,revision=revision+1 WHERE session_id=? AND request_key=? AND text=? AND attachments=? AND fresh_image_context=?").run(sessionId, keys[0], input.text, JSON.stringify(input.artifactIds || []), Number(input.freshImageContext === true));
       }
       if (s.data.imageConversation && s.data.title === '生图对话' && !db.prepare('SELECT 1 FROM agent_turns WHERE session_id=? AND id<>? LIMIT 1').get(sessionId, ids[0])) {
@@ -134,6 +158,7 @@ export function createAgentWorkbenchRepository(db) {
     workspace, session, turn, approval,
     unreadResults(sessionId) {
       const query = `SELECT u.session_id AS sessionId, u.seq, e.turn_id AS turnId, e.created_at AS createdAt,
+        CASE WHEN e.type='iteration.finished' THEN json_extract(e.data, '$.key') END AS iterationKey,
         json_extract(e.data, '$.state') AS state, json_extract(s.data, '$.title') AS title,
         json_extract(s.data, '$.imageConversation') AS imageConversation
         FROM agent_session_unread u JOIN agent_events e ON e.session_id=u.session_id AND e.seq=u.seq
@@ -168,9 +193,27 @@ export function createAgentWorkbenchRepository(db) {
         const id = Number(result.lastInsertRowid); append(id, null, 0, 'session.created', { engine: value.engine }); return session(id);
       });
     },
-    list: () => db.prepare(`SELECT s.* FROM agent_sessions s
-      WHERE ${visibleSessionSql}
-      ORDER BY s.id DESC LIMIT 200`).all().map(presentSession),
+    // A restore re-enters the recent window even after 200 newer sessions.
+    // Keep the final list chronological for project/model defaults.
+    list: () => db.prepare(`WITH recent AS (
+        SELECT s.id FROM agent_sessions s WHERE s.data->>'$.archived' IS NOT 1 AND ${visibleSessionSql}
+        ORDER BY coalesce(s.data->>'$.restoredAt', s.created_at) DESC, s.id DESC LIMIT 200
+      )
+      SELECT * FROM agent_sessions WHERE id IN (
+        SELECT id FROM recent UNION SELECT s.id FROM agent_sessions s
+        WHERE s.data->>'$.pinned' = 1 AND ${visibleSessionSql}
+      ) ORDER BY id DESC`).all().map(presentSession),
+    archivedSessions: () => db.prepare(`SELECT id, data->>'$.title' AS title, created_at AS createdAt
+      FROM agent_sessions WHERE purpose=0 AND data->>'$.archived' = 1 ORDER BY id DESC`).all(),
+    setSessionPlacement(id, placement) {
+      // Sidebar preferences must not invalidate a running turn or a pending policy edit.
+      const patch = { pinned: placement === 'pinned' || null, archived: placement === 'archived' || null };
+      const result = db.prepare(`UPDATE agent_sessions SET data=json_patch(data,
+        CASE WHEN data->>'$.archived' = 1 AND ? = 'recent' THEN json_object('archived', NULL, 'restoredAt', ?)
+          ELSE ? END) WHERE id=? AND purpose=0`)
+        .run(placement, Date.now(), JSON.stringify(patch), id);
+      if (!result.changes) throw agentError('NOT_FOUND', '工作台会话不存在', 404);
+    },
     removeWikiSource(id, sourceId, updateDraft) {
       return atomic(() => {
         const s = session(id);
@@ -233,10 +276,88 @@ export function createAgentWorkbenchRepository(db) {
       const s = session(id);
       return {
         session: s,
+        ...(s.data.imageConversation && { imageIterations: db.prepare('SELECT result FROM agent_commands WHERE scope=? ORDER BY rowid')
+          .all(iterationScope(id)).map(row => parse(row.result)) }),
         workspace: workspace(s.workspaceId),
         turns: db.prepare('SELECT * FROM agent_turns WHERE session_id=? ORDER BY id').all(id).map(presentTurn),
         approvals: db.prepare('SELECT * FROM agent_approvals WHERE session_id=? AND state=0 ORDER BY id').all(id).map(presentApproval),
       };
+    },
+    // Keep a single idempotent receipt for the whole run, including the gaps
+    // between paid turns. Images and exact prompts remain on the normal turns.
+    imageIteration,
+    beginImageIteration(id, key, input) {
+      return atomic(() => {
+        const scope = iterationScope(id), hash = agentHash(input);
+        const prior = db.prepare('SELECT hash,result FROM agent_commands WHERE scope=? AND request_key=?').get(scope, key);
+        if (prior) {
+          if (prior.hash !== hash) throw conflict('同一反推请求对应不同输入');
+          return { reused: true, run: parse(prior.result) };
+        }
+        const { targetId, artifactIds, rules, limit, selection, imageEngine, source, guided } = input;
+        if (source) {
+          const previous = imageIteration(id, source.key);
+          if (key === source.previousKey || source.previousKey !== (previous.continuation?.key ?? previous.key) ||
+              previous.bestTurnId !== source.bestTurnId || !canContinueImageIteration(previous))
+            throw conflict('迭代状态已变化或暂无推荐图，请刷新后再试');
+        }
+        activateIteration(id, key);
+        const afterTurnId = db.prepare('SELECT max(id) AS id FROM agent_turns WHERE session_id=?').get(id).id;
+        const run = { key, afterTurnId, targetId, artifactIds, rules, limit, selection, ...(imageEngine && { imageEngine }),
+          ...(guided && { guided }), ...(source && { source }), state: 'running', reviews: [], bestTurnId: null };
+        db.prepare('INSERT INTO agent_commands VALUES(?,?,?,?)').run(scope, key, hash, JSON.stringify(run));
+        return { run };
+      });
+    },
+    iterationInputs(id, key) {
+      return db.prepare("SELECT id,input FROM agent_turns WHERE session_id=? AND input->>'$.iteration.key'=? ORDER BY id")
+        .all(id, key).map(row => ({ id: row.id, input: parse(row.input) }));
+    },
+    continueImageIteration(id, key, { requestKey, previousKey, limit, selection, imageEngine, changeSelection, guided }) {
+      return atomic(() => {
+        const run = imageIteration(id, key), prior = run.continuation;
+        // A retry or a second window with an old snapshot must never buy another batch.
+        if (prior?.key === requestKey) {
+          if (prior.limit !== limit || prior.previousKey !== previousKey || Boolean(run.guided) !== Boolean(guided) || imageEngine && run.imageEngine !== imageEngine ||
+              changeSelection && (selection.engine !== run.selection?.engine || selection.model !== run.selection?.model))
+            throw conflict('同一继续迭代请求对应不同输入');
+          return { run, reused: true };
+        }
+        if (previousKey !== (prior?.key ?? key) || !canContinueImageIteration(run) ||
+            db.prepare('SELECT 1 FROM agent_commands WHERE scope=? AND request_key=?').get(iterationScope(id), requestKey))
+          throw conflict('迭代状态已变化或暂无推荐图，请刷新后再试');
+        const last = turn(run.lastTurnId);
+        if (last.sessionId !== id || last.input.iteration?.key !== key) throw conflict('无法定位上次迭代的轮次');
+        activateIteration(id, key);
+        const afterRound = last.input.iteration.round;
+        run.continuation = { key: requestKey, previousKey, afterRound, limit };
+        run.guided = Boolean(guided);
+        if (imageEngine) run.imageEngine = imageEngine;
+        if (!run.selection || changeSelection) run.selection = selection;
+        run.limit = afterRound + limit;
+        run.state = 'running';
+        delete run.reason;
+        delete run.error;
+        updateIteration(id, run);
+        return { run };
+      });
+    },
+    saveImageIteration(id, run) {
+      return atomic(() => {
+        const s = session(id);
+        if (s.data.imageIterationKey !== run.key) throw conflict('反推任务已结束');
+        const done = run.state !== 'running';
+        updateIteration(id, run);
+        const needsAttention = run.state === 'unknown' || s.state === 'needs_attention';
+        const state = !done || hasActiveTurn(id) ? 1 : needsAttention ? 2 : 0;
+        db.prepare(`UPDATE agent_sessions SET state=?,revision=revision+1,data=json_patch(data,?) WHERE id=?`)
+          .run(state, JSON.stringify(done ? { imageIterationKey: null } : {}), id);
+        const event = append(id, run.lastTurnId, s.generation, done ? 'iteration.finished' : 'iteration.reviewed',
+          { key: run.key, state: run.state, bestTurnId: run.bestTurnId });
+        const unread = done && run.state !== 'cancelled';
+        if (unread) recordUnread(id, event.seq);
+        notifySession(id, unread);
+      });
     },
     queueTurn(sessionId, key, input, onCreate) {
       return queueTurns(sessionId, [key], input, onCreate)[0];
@@ -257,7 +378,7 @@ export function createAgentWorkbenchRepository(db) {
     connected(turnId, generation, value) {
       return atomic(() => {
         const { s, t } = live(turnId, generation);
-        if (!t.input.redraw) db.prepare('UPDATE agent_sessions SET engine_session_id=?,engine_version=?,capabilities=? WHERE id=?').run(value.sessionId, value.version, JSON.stringify(value.capabilities), s.id);
+        if (!t.input.redraw && !t.input.iteration && !t.input.imageEngine) db.prepare('UPDATE agent_sessions SET engine_session_id=?,engine_version=?,capabilities=? WHERE id=?').run(value.sessionId, value.version, JSON.stringify(value.capabilities), s.id);
         append(s.id, turnId, generation, 'engine.connected', value);
       });
     },
@@ -307,7 +428,7 @@ export function createAgentWorkbenchRepository(db) {
       if (!['completed', 'failed', 'cancelled', 'unknown'].includes(state) || state === t.state) return;
       if (state === 'completed') db.prepare("UPDATE agent_turns SET delivery='acknowledged' WHERE id=?").run(t.id);
       const latest = session(t.sessionId).generation === t.generation;
-      if (latest && (!t.input.redraw || state === 'completed')) {
+      if (latest && !t.input.iteration && (!t.input.redraw || state === 'completed' && !t.input.imageEngine)) {
         const attachments = state === 'completed' ? task.data.artifactIds : t.input.artifactIds;
         // Preserve a draft that the user already edited in another window.
         db.prepare(`INSERT INTO agent_drafts(session_id,attachments) VALUES(?,?)
@@ -325,16 +446,18 @@ export function createAgentWorkbenchRepository(db) {
         db.prepare('UPDATE agent_approvals SET state=3,decision=\'reject\' WHERE turn_id=? AND state=0').run(id);
         db.prepare('UPDATE agent_turns SET state=?,data=?,finished_at=? WHERE id=?').run(turnStates.indexOf(state), JSON.stringify(data), Date.now(), id);
         const owner = session(t.sessionId);
-        if (t.input.redraw) {
+        const iterating = t.input.iteration && owner.data.imageIterationKey === t.input.iteration.key;
+        if (iterating) {
+          db.prepare('UPDATE agent_sessions SET revision=revision+1 WHERE id=?').run(t.sessionId);
+        } else if (t.input.redraw) {
           if (owner.generation === t.generation && !hasActiveTurn(t.sessionId)) {
             const unknown = db.prepare('SELECT 1 FROM agent_turns WHERE session_id=? AND generation=? AND state=?').get(t.sessionId, t.generation, turnStates.indexOf('unknown'));
             db.prepare('UPDATE agent_sessions SET state=?,revision=revision+1 WHERE id=?').run(unknown ? 2 : 0, t.sessionId);
           }
         } else if (!resolved || owner.generation === t.generation) db.prepare('UPDATE agent_sessions SET state=?,revision=revision+1 WHERE id=?').run(state === 'unknown' ? 2 : 0, t.sessionId);
         const event = append(t.sessionId, id, t.generation, 'turn.finished', { state, ...data });
-        const unreadChanged = owner.purpose === 'interactive' && state !== 'cancelled';
-        if (unreadChanged) db.prepare(`INSERT INTO agent_session_unread(session_id,seq) VALUES(?,?)
-          ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq`).run(owner.id, event.seq);
+        const unreadChanged = !iterating && owner.purpose === 'interactive' && state !== 'cancelled';
+        if (unreadChanged) recordUnread(owner.id, event.seq);
         notifySession(owner.id, unreadChanged);
         return turn(id);
       });
@@ -350,6 +473,12 @@ export function createAgentWorkbenchRepository(db) {
     recover() {
       const pending = db.prepare('SELECT id FROM agent_turns WHERE state IN(0,1,2,3)').all();
       for (const row of pending) { const t = turn(row.id); this.finish(t.id, t.delivery === 'not_sent' ? 'cancelled' : 'unknown', { reason: '后端重启，未自动重发' }); }
+      for (const { id, key } of db.prepare(`SELECT id, data->>'$.imageIterationKey' AS key FROM agent_sessions WHERE key IS NOT NULL`).all()) {
+        const run = parse(db.prepare('SELECT result FROM agent_commands WHERE scope=? AND request_key=?').get(iterationScope(id), key).result);
+        const latest = db.prepare('SELECT * FROM agent_turns WHERE session_id=? ORDER BY id DESC LIMIT 1').get(id);
+        const last = latest && parse(latest.input).iteration?.key === key ? presentTurn(latest) : null;
+        this.saveImageIteration(id, { ...run, lastTurnId: last?.id ?? run.lastTurnId, state: last?.state === 'unknown' ? 'unknown' : 'cancelled', error: '后端重启，已停止反推，没有自动重发。' });
+      }
     },
   };
 }

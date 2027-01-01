@@ -14,7 +14,7 @@ export function selectedValue(scope, label) {
   return scope.locator(`[role="combobox"][aria-label=${JSON.stringify(label)}]`).getAttribute("data-value");
 }
 
-// The library's secondary view options (layout, image size, stacking, material filter) sit in the 视图 popover.
+// The library's secondary view options (layout, image size, stacking) sit in the 视图 popover.
 export async function openViewMenu(page) {
   const trigger = page.locator(".wiki-view-menu-trigger");
   if (await trigger.getAttribute("aria-expanded") !== "true") await trigger.click();
